@@ -197,10 +197,11 @@ $ nix build
 $ nix run . -- help
 ```
 
-`make check` runs treefmt, clippy, the Lean proofs, their mutation audit, generated-code
-consistency checks and `cargo test`. The `audit/` Lake package uses
+`make check` runs treefmt, clippy, the Lean proofs, generated-code
+consistency checks and `cargo test`. `make audit` builds the `audit/` Lake package, which uses
 [leanassay](https://github.com/conao3/lean-leanassay) to check that the theorems reject broken
-implementations of every generated function called from Rust, with warnings treated as errors.
+implementations of every generated function called from Rust, with warnings treated as errors; run it after
+changing one of these functions or its theorems.
 `make check-editors` runs eglot,
 lsp-mode, Neovim, Helix and VS Code (VSCodium) in the `editors` dev shell, against the strict
 server and against rust-analyzer behind the proxy, and prints the findings of each session.

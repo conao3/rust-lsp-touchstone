@@ -3,10 +3,13 @@ check:
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
 	lake -d lean build --wfail
-	lake -d audit build --wfail
 	git diff --exit-code -- .lean-rust lean
 	test -z "$$(git ls-files --others --exclude-standard -- .lean-rust lean)"
 	cargo test
+
+.PHONY: audit
+audit:
+	lake -d audit build --wfail
 
 # Runs eglot, lsp-mode, Neovim, Helix and VS Code against the strict server and against
 # rust-analyzer behind the proxy and prints the findings of each session (tests/editors/run.sh).

@@ -115,7 +115,8 @@ The progress theorems are:
 `ef054d7c45ab4f9e14a201ae7e3bfbe9dd080abb`. Its three modules import each generated
 `proved` namespace separately. The audit covers all four generated functions called from
 Rust; every additional generated entry point needs useful theorems and an `#assay` line.
-`lake -d audit build --wfail` rejects missing theorems, holes, vacuous hypotheses and functions
+`make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
+generated function or a theorem. It rejects missing theorems, holes, vacuous hypotheses and functions
 whose theorems reject zero mutants. Equivalence describes the inputs tried by the audit.
 The position audit builds strings from Assay's Unicode character generator, covering every
 UTF-8 and UTF-16 width, and derives `Inhabited Resolution` locally to enable its default-value
@@ -139,7 +140,7 @@ $ nix build
 ```
 
 `make check` runs treefmt, clippy (including regeneration), `lake -d lean build --wfail`,
-`lake -d audit build --wfail`, tracked and untracked generated-file consistency checks, and
+tracked and untracked generated-file consistency checks, and
 all Rust tests. Commit `lean/`, `.lean-rust/cache/` and the audit manifest with source changes.
 
 After changing a check, run `make check-editors` and update the results in `docs/editors.md`.
