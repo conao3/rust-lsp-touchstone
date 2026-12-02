@@ -25,6 +25,9 @@
 A touchstone for the Language Server Protocol: a strict client, a strict server and a checking
 proxy for testing LSP implementations against the specification.
 
+The name comes from a touchstone, a stone used to test the purity of gold, reflecting its role
+as a strict reference for checking LSP implementations.
+
 | Mode | Command | What it tests |
 |---|---|---|
 | Strict client | `client start-web-ui` | A language server. You drive it from a web UI: send requests, notifications and raw frames, open files, and watch each message and finding live. |
