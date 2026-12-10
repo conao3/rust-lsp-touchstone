@@ -1,7 +1,7 @@
 //! The base protocol framing: a header part of `Name: value\r\n` fields ended by `\r\n`,
 //! followed by a body of exactly `Content-Length` bytes.
 
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
 
 use serde::Serialize;
 
@@ -168,17 +168,17 @@ impl<R: BufRead> FrameReader<R> {
         };
 
         let body_offset = self.offset;
-        let mut body = vec![0; content_length];
-        if let Err(err) = self.inner.read_exact(&mut body) {
-            if err.kind() == io::ErrorKind::UnexpectedEof {
-                return Err(FramingError::Fatal(Finding::new(
-                    Severity::Error,
-                    "framing/unexpected-eof-in-body",
-                    format!("the stream ended before {content_length} bytes of content"),
-                    body_offset,
-                )));
-            }
-            return Err(err.into());
+        let mut body = Vec::new();
+        (&mut self.inner)
+            .take(content_length as u64)
+            .read_to_end(&mut body)?;
+        if body.len() < content_length {
+            return Err(FramingError::Fatal(Finding::new(
+                Severity::Error,
+                "framing/unexpected-eof-in-body",
+                format!("the stream ended before {content_length} bytes of content"),
+                body_offset,
+            )));
         }
         self.offset += content_length as u64;
 
@@ -373,5 +373,11 @@ mod tests {
             codes(&frames[0]),
             vec!["framing/content-length-not-a-number"]
         );
+    }
+
+    #[test]
+    fn huge_content_length_is_a_finding_not_a_crash() {
+        let (_, err) = read_all(b"Content-Length: 18446744073709551615\r\n\r\n{}");
+        assert_eq!(fatal_code(err), "framing/unexpected-eof-in-body");
     }
 }

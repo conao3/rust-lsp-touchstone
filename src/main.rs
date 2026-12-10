@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -415,8 +415,13 @@ fn print_report(report: &Report, output: Output) -> io::Result<ExitCode> {
     })
 }
 
-fn check_frames(input_file: &PathBuf, output: Output) -> io::Result<ExitCode> {
-    let mut reader = FrameReader::new(BufReader::new(File::open(input_file)?));
+fn check_frames(input_file: &Path, output: Output) -> io::Result<ExitCode> {
+    let input: Box<dyn BufRead> = if input_file == Path::new("/dev/stdin") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(BufReader::new(File::open(input_file)?))
+    };
+    let mut reader = FrameReader::new(input);
     let mut result = CheckFramesResult {
         frames: Vec::new(),
         fatal: None,

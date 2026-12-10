@@ -436,6 +436,79 @@ fn server_declares(session: &Session, initialize_seq: u64, provider: &str) -> bo
         })
 }
 
+fn try_send<T>(
+    session: &Session,
+    send: impl FnOnce(&Session) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    if session.info().state == SessionState::Exited {
+        return Ok(None);
+    }
+    match send(session) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn drive_after_initialize(
+    session: &Session,
+    initialize_seq: u64,
+    options: &ServerCheck,
+) -> io::Result<()> {
+    if try_send(session, |s| {
+        s.send_notification("initialized", Some(json!({})))
+    })?
+    .is_none()
+    {
+        return Ok(());
+    }
+    for path in &options.open_files {
+        let Some(opened) = try_send(session, |s| s.open_file(path, &options.language_id))? else {
+            return Ok(());
+        };
+        let body: Value = serde_json::from_str(&opened.body)?;
+        let document = json!({"uri": body["params"]["textDocument"]["uri"]});
+        if server_declares(session, initialize_seq, "documentSymbolProvider")
+            && try_send(session, |s| {
+                s.send_request(
+                    "textDocument/documentSymbol",
+                    Some(json!({"textDocument": document})),
+                )
+            })?
+            .is_none()
+        {
+            return Ok(());
+        }
+        if server_declares(session, initialize_seq, "hoverProvider")
+            && try_send(session, |s| {
+                s.send_request(
+                    "textDocument/hover",
+                    Some(
+                        json!({"textDocument": document, "position": {"line": 0, "character": 0}}),
+                    ),
+                )
+            })?
+            .is_none()
+        {
+            return Ok(());
+        }
+    }
+    wait_answered(session, options.timeout);
+    thread::sleep(options.settle);
+    if try_send(session, |s| s.send_request("shutdown", None))?.is_none() {
+        return Ok(());
+    }
+    wait_answered(session, options.timeout);
+    if try_send(session, |s| s.send_notification("exit", None))?.is_none() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + options.timeout;
+    while session.info().state != SessionState::Exited && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 /// Drives a language server with the strict client: initialize, open each file and ask for its
 /// symbols and the hover at its start, then shut down and exit. Scores the recorded session.
 pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
@@ -468,37 +541,7 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
         })),
     )?;
     wait_answered(&session, options.timeout);
-    if session.info().state != SessionState::Exited {
-        session.send_notification("initialized", Some(json!({})))?;
-        for path in &options.open_files {
-            let opened = session.open_file(path, &options.language_id)?;
-            let body: Value = serde_json::from_str(&opened.body)?;
-            let document = json!({"uri": body["params"]["textDocument"]["uri"]});
-            if server_declares(&session, initialize.seq, "documentSymbolProvider") {
-                session.send_request(
-                    "textDocument/documentSymbol",
-                    Some(json!({"textDocument": document})),
-                )?;
-            }
-            if server_declares(&session, initialize.seq, "hoverProvider") {
-                session.send_request(
-                    "textDocument/hover",
-                    Some(
-                        json!({"textDocument": document, "position": {"line": 0, "character": 0}}),
-                    ),
-                )?;
-            }
-        }
-        wait_answered(&session, options.timeout);
-        thread::sleep(options.settle);
-        session.send_request("shutdown", None)?;
-        wait_answered(&session, options.timeout);
-        session.send_notification("exit", None)?;
-        let deadline = Instant::now() + options.timeout;
-        while session.info().state != SessionState::Exited && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
+    drive_after_initialize(&session, initialize.seq, options)?;
     session.kill()?;
     let mut report = score_record(&record, Party::Server)?;
     report.command = options.command.clone();
