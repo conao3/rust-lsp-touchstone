@@ -2,8 +2,9 @@
 //! server, and a record replayed to the findings that only the end of its session decides.
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -293,4 +294,72 @@ fn findings_count_for_the_side_they_are_about() {
             .any(|(code, _)| code == "lifecycle/shutdown-not-sent")
     );
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_server_that_exits_early_is_scored() {
+    let dir = scratch("early-exit");
+    let record = dir.join("record.ndjson");
+    let script = r#"
+        read -r header
+        len=$(printf '%s' "$header" | tr -d '\r' | sed 's/Content-Length: *//')
+        read -r _blank
+        dd bs=1 count="$len" of=/dev/null 2>/dev/null
+        body='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+        printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body"
+        sleep 0.2
+        exit 3
+    "#;
+    let (code, report) = run(&[
+        "check",
+        "check-server",
+        "--record-file",
+        record.to_str().unwrap(),
+        "--settle-seconds",
+        "1",
+        "--server-command-args",
+        "sh",
+        "-c",
+        script,
+    ]);
+    assert_eq!(code, Some(0), "{report:#}");
+    assert_eq!(report["CommandExitCode"], 3);
+    assert_eq!(report["Errors"], 0);
+    assert_eq!(report["Warnings"], 1);
+    let findings = report["Findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| {
+            f["Code"] == "lifecycle/server-exited-without-exit" && f["Party"] == "server"
+        }),
+        "{report:#}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_frames_reads_piped_stdin_for_dev_stdin() {
+    let mut child = Command::new(BIN)
+        .args(["framing", "check-frames", "--input-file", "/dev/stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Content-Length: 2\r\n\r\n{}")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "{err}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(output.status.code(), Some(0), "{result:#}");
+    assert_eq!(result["Frames"].as_array().unwrap().len(), 1);
+    assert!(result["Fatal"].is_null());
 }
