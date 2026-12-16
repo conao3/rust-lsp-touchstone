@@ -6,9 +6,10 @@
 
 use std::fs::File;
 use std::io::{self, BufReader};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ExitStatus};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -24,7 +25,18 @@ pub struct ProxyOptions {
     pub web_ui_port: Option<u16>,
 }
 
-/// Runs until the server exits and returns its exit code.
+const EXIT_VIOLATION: i32 = 254;
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+enum ForwardEnd {
+    Eof,
+    InvalidFraming,
+    Read(io::Error),
+    Write(io::Error),
+}
+
+/// Runs until the child and its output finish, or until the transport fails.
 pub fn run(options: ProxyOptions) -> io::Result<i32> {
     let (events, _) = broadcast::channel(4096);
     let record = options.record.map(|f| Arc::new(Mutex::new(f)));
@@ -35,74 +47,167 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
         events.clone(),
         record,
     ));
+
+    // A bind or setup failure must not leave a language server behind.
+    let url = options
+        .web_ui_port
+        .map(|port| {
+            let state = AppState::observing(UiMode::Proxy, Arc::clone(&monitor), events)?;
+            web::serve_in_background(state, port)
+        })
+        .transpose()?;
+
     let mut child = spawn(&options.command)?;
     let mut server_stdin = child.stdin.take().expect("stdin is piped");
     let server_stdout = child.stdout.take().expect("stdout is piped");
     let server_stderr = child.stderr.take().expect("stderr is piped");
-
-    if let Some(port) = options.web_ui_port {
-        let state = AppState::observing(UiMode::Proxy, Arc::clone(&monitor), events)?;
-        let url = web::serve_in_background(state, port)?;
+    if let Some(url) = url {
         eprintln!("{}", json!({"Url": url}));
     }
 
-    let to_editor = {
+    let (done, completions) = mpsc::channel();
+    {
         let monitor = Arc::clone(&monitor);
+        let done = done.clone();
         thread::spawn(move || {
-            forward(
-                &monitor,
-                server_stdout,
-                &mut io::stdout(),
-                Direction::ServerToClient,
-            )
-        })
-    };
+            let direction = Direction::ServerToClient;
+            let end = forward(&monitor, server_stdout, &mut io::stdout(), direction);
+            let _ = done.send((direction, end));
+        });
+    }
     {
         let monitor = Arc::clone(&monitor);
         thread::spawn(move || read_stderr(&monitor, server_stderr, true));
     }
-    let client_closed = Arc::new(AtomicBool::new(false));
     {
         let monitor = Arc::clone(&monitor);
-        let client_closed = Arc::clone(&client_closed);
         thread::spawn(move || {
-            forward(
-                &monitor,
-                io::stdin(),
-                &mut server_stdin,
-                Direction::ClientToServer,
-            );
-            client_closed.store(true, Ordering::SeqCst);
+            let direction = Direction::ClientToServer;
+            let end = forward(&monitor, io::stdin(), &mut server_stdin, direction);
+            // Report who closed the stream before dropping stdin and waking the child.
+            let _ = done.send((direction, end));
+            drop(server_stdin);
         });
     }
 
-    let status = child.wait()?;
-    let _ = to_editor.join();
-    let ended_by = if client_closed.load(Ordering::SeqCst) {
-        EndedBy::Client
-    } else {
-        EndedBy::Server
+    let mut ended_by = None;
+    let result = supervise(&mut child, &completions, &mut ended_by);
+    let status = match &result {
+        Ok(Some(status)) => Some(*status),
+        _ => {
+            // Reap the direct child on every failure, without waiting for editor stdin.
+            let _ = child.kill();
+            child.wait().ok()
+        }
     };
-    monitor.mark_exited(status.code(), ended_by);
-    Ok(status.code().unwrap_or(1))
+    monitor.mark_exited(
+        status.and_then(|s| s.code()),
+        ended_by.unwrap_or(EndedBy::Server),
+    );
+    Ok(match result? {
+        Some(status) => status.code().unwrap_or(1),
+        None => EXIT_VIOLATION,
+    })
 }
 
-fn forward(monitor: &Monitor, from: impl io::Read, to: &mut impl io::Write, direction: Direction) {
+fn supervise(
+    child: &mut Child,
+    completions: &mpsc::Receiver<(Direction, ForwardEnd)>,
+    ended_by: &mut Option<EndedBy>,
+) -> io::Result<Option<ExitStatus>> {
+    let mut status = None;
+    let mut output_finished = false;
+    let mut deadline = None;
+    loop {
+        match completions.recv_timeout(POLL_INTERVAL) {
+            Ok((direction, end)) => {
+                let source = if direction == Direction::ClientToServer {
+                    EndedBy::Client
+                } else {
+                    EndedBy::Server
+                };
+                let destination = if source == EndedBy::Client {
+                    EndedBy::Server
+                } else {
+                    EndedBy::Client
+                };
+                match end {
+                    ForwardEnd::Eof => {
+                        ended_by.get_or_insert(source);
+                        output_finished |= source == EndedBy::Server;
+                        deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_GRACE);
+                    }
+                    ForwardEnd::InvalidFraming => {
+                        *ended_by = Some(source);
+                        return Ok(None);
+                    }
+                    ForwardEnd::Read(err) => {
+                        *ended_by = Some(source);
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!("reading {source:?}: {err}"),
+                        ));
+                    }
+                    ForwardEnd::Write(err) => {
+                        *ended_by = Some(destination);
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!("writing to {destination:?}: {err}"),
+                        ));
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) if output_finished => {
+                // Both forwarders finished; there is no channel left to wait on.
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("the proxy forwarding thread stopped"));
+            }
+        }
+
+        if status.is_none() {
+            status = child.try_wait()?;
+            if status.is_some() {
+                ended_by.get_or_insert(EndedBy::Server);
+                deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_GRACE);
+            }
+        }
+        if output_finished && status.is_some() {
+            return Ok(status);
+        }
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the proxy transport did not finish after closing",
+            ));
+        }
+    }
+}
+
+fn forward(
+    monitor: &Monitor,
+    from: impl io::Read,
+    to: &mut impl io::Write,
+    direction: Direction,
+) -> ForwardEnd {
     let mut reader = FrameReader::new(BufReader::new(from));
     loop {
         match reader.read_frame() {
             Ok(Some(frame)) => {
                 let body = String::from_utf8_lossy(&frame.body).into_owned();
                 monitor.observe(direction, body, frame.offset, frame.findings, false);
-                if write_frame(to, &frame.body).is_err() {
-                    return;
+                if let Err(err) = write_frame(to, &frame.body) {
+                    return ForwardEnd::Write(err);
                 }
             }
-            Ok(None) | Err(FramingError::Io(_)) => return,
+            Ok(None) => return ForwardEnd::Eof,
+            Err(FramingError::Io(err)) => return ForwardEnd::Read(err),
             Err(FramingError::Fatal(finding)) => {
                 let offset = finding.offset;
                 monitor.observe(direction, String::new(), offset, vec![finding], false);
-                return;
+                return ForwardEnd::InvalidFraming;
             }
         }
     }
@@ -121,12 +226,15 @@ mod tests {
         let (events, _) = broadcast::channel(64);
         let monitor = Monitor::new(1, vec![], false, events, None);
         let mut output = Vec::new();
-        forward(
-            &monitor,
-            input.as_bytes(),
-            &mut output,
-            Direction::ClientToServer,
-        );
+        assert!(matches!(
+            forward(
+                &monitor,
+                input.as_bytes(),
+                &mut output,
+                Direction::ClientToServer,
+            ),
+            ForwardEnd::Eof
+        ));
         assert_eq!(String::from_utf8(output).unwrap(), input);
         let messages = monitor.messages(None);
         assert_eq!(messages.len(), 2);

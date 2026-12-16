@@ -428,7 +428,11 @@ fn check_frames(input_file: &Path, output: Output) -> io::Result<ExitCode> {
     };
     loop {
         match reader.read_frame() {
-            Ok(Some(frame)) => result.frames.push(frame),
+            Ok(Some(mut frame)) => {
+                // The report never serializes bodies; do not retain them across frames.
+                frame.body = Vec::new();
+                result.frames.push(frame);
+            }
             Ok(None) => break,
             Err(FramingError::Fatal(finding)) => {
                 result.fatal = Some(finding);

@@ -13,6 +13,7 @@ use tokio::sync::broadcast;
 
 use crate::document::{self, Document, Located};
 use crate::finding::{Finding, Severity};
+use crate::framing::INVALID_UTF8;
 use crate::jsonrpc::{self, Kind};
 use crate::model::{self, MessageDef, MessageDirection};
 use crate::position::Encoding;
@@ -139,8 +140,12 @@ struct Protocol {
     /// Requests waiting for a response, by the side that sent them.
     pending_client: HashMap<String, Pending>,
     pending_server: HashMap<String, Pending>,
-    cancelled: HashSet<String>,
+    cancelled_client: HashSet<String>,
+    cancelled_server: HashSet<String>,
     initialize_answered: bool,
+    initialize_succeeded: bool,
+    initialize_retry_allowed: bool,
+    initialized: bool,
     initialize_seq: Option<u64>,
     shutdown_sent: bool,
     shutdown_seq: Option<u64>,
@@ -204,7 +209,10 @@ impl Monitor {
     }
 
     pub fn info(&self) -> SessionInfo {
-        let state = self.state.lock().unwrap();
+        self.info_from(&self.state.lock().unwrap())
+    }
+
+    fn info_from(&self, state: &State) -> SessionInfo {
         SessionInfo {
             id: self.id,
             command: self.command.clone(),
@@ -228,14 +236,18 @@ impl Monitor {
     /// finding gets the message's offset, and the message is sent to subscribers again.
     pub fn add_finding(&self, seq: u64, mut finding: Finding) {
         let mut state = self.state.lock().unwrap();
-        let Some(message) = state.log.get_mut(seq as usize - 1) else {
+        if state.state == SessionState::Exited {
+            return;
+        }
+        let Some(message) = seq
+            .checked_sub(1)
+            .and_then(|i| state.log.get_mut(i as usize))
+        else {
             return;
         };
         finding.offset = message.offset.unwrap_or_default();
         message.findings.push(finding);
-        let message = message.clone();
-        drop(state);
-        self.emit(&message);
+        self.emit(message);
     }
 
     /// Ends the session: requests still waiting never got a response. A client that ended the
@@ -333,7 +345,6 @@ impl Monitor {
                 changed.push(message.clone());
             }
         }
-        drop(state);
         for message in changed {
             self.emit(&message);
         }
@@ -348,7 +359,7 @@ impl Monitor {
         {
             let _ = writeln!(record.lock().unwrap(), "{line}");
         }
-        let _ = self.events.send(Event::Session(self.info()));
+        let _ = self.events.send(Event::Session(self.info_from(&state)));
     }
 
     /// The text of an open document as the monitor reconstructed it.
@@ -393,7 +404,12 @@ impl Monitor {
         let mut method = None;
         let mut id = None;
         let mut paired_seq = None;
-        if !body.is_empty() {
+        // Byte-invalid content can look like valid JSON after replacement characters are
+        // inserted for display. Never let that rendering change the protocol state.
+        if state.state == SessionState::Running
+            && !body.is_empty()
+            && !findings.iter().any(|f| f.code == INVALID_UTF8)
+        {
             match serde_json::from_str::<Value>(&body) {
                 Err(err) => findings.push(Finding::new(
                     Severity::Error,
@@ -458,9 +474,12 @@ impl Monitor {
         mut state: std::sync::MutexGuard<'_, State>,
         message: LoggedMessage,
     ) -> LoggedMessage {
-        state.log.push(message.clone());
-        drop(state);
-        self.emit(&message);
+        // Keep record/subscription order aligned with the sequence numbers, and never
+        // write a delayed pipe read after the session's end marker.
+        if state.state == SessionState::Running {
+            state.log.push(message.clone());
+            self.emit(&message);
+        }
         message
     }
 
@@ -484,7 +503,7 @@ struct Check<'a> {
 }
 
 fn token_key(value: &Value) -> Option<String> {
-    (value.is_string() || value.is_number()).then(|| value.to_string())
+    jsonrpc::is_message_id(value).then(|| jsonrpc::id_key(value))
 }
 
 fn text_document_uri(params: &Value) -> Option<&str> {
@@ -540,7 +559,16 @@ impl Check<'_> {
         let paired = self.pairing(message, &method, &params, seq);
 
         match message.kind {
-            Kind::Request => self.on_request(&method, &params, message.id.as_ref()),
+            Kind::Request => {
+                let pending = self.own_pending();
+                if message.id.as_ref().is_some_and(|id| {
+                    pending
+                        .get(&jsonrpc::id_key(id))
+                        .is_some_and(|p| p.seq == seq)
+                }) {
+                    self.on_request(&method, &params, message.id.as_ref());
+                }
+            }
             Kind::Notification => self.on_notification(&method, &params),
             Kind::Response => {
                 if let Some(pending) = &paired {
@@ -558,7 +586,31 @@ impl Check<'_> {
             return;
         }
         if self.from_client {
-            if p.shutdown_sent && !(kind == Kind::Notification && method == "exit") {
+            if kind == Kind::Request
+                && method == "initialize"
+                && p.initialize_seq.is_some()
+                && !p.initialize_retry_allowed
+            {
+                self.error(
+                    "lifecycle/initialize-repeated",
+                    "the client must not repeat initialize unless the last response allowed a retry"
+                        .to_string(),
+                );
+            } else if kind == Kind::Notification && method == "initialized" && p.initialized {
+                self.error(
+                    "lifecycle/initialized-repeated",
+                    "the client must send initialized only once".to_string(),
+                );
+            } else if kind == Kind::Notification
+                && method == "initialized"
+                && p.initialize_answered
+                && !p.initialize_succeeded
+            {
+                self.error(
+                    "lifecycle/initialized-without-success",
+                    "the client must not send initialized after an initialize error".to_string(),
+                );
+            } else if p.shutdown_sent && !(kind == Kind::Notification && method == "exit") {
                 self.error(
                     "lifecycle/client-message-after-shutdown",
                     "after a shutdown request the client may send no request or notification but exit"
@@ -571,6 +623,16 @@ impl Check<'_> {
                 self.error(
                     "lifecycle/client-message-before-initialize-result",
                     "the client must not send requests or notifications before the server answers initialize".to_string(),
+                );
+            } else if p.initialize_answered
+                && !p.initialized
+                && !(kind == Kind::Notification && matches!(method, "initialized" | "exit"))
+                && !(kind == Kind::Request && method == "initialize" && p.initialize_retry_allowed)
+            {
+                self.error(
+                    "lifecycle/client-message-before-initialized",
+                    "the client must complete the initialize handshake before other requests or notifications"
+                        .to_string(),
                 );
             }
         } else if !p.initialize_answered {
@@ -733,6 +795,14 @@ impl Check<'_> {
         }
     }
 
+    fn own_pending(&mut self) -> &mut HashMap<String, Pending> {
+        if self.from_client {
+            &mut self.protocol.pending_client
+        } else {
+            &mut self.protocol.pending_server
+        }
+    }
+
     fn pairing(
         &mut self,
         message: &jsonrpc::Classified,
@@ -740,33 +810,34 @@ impl Check<'_> {
         params: &Value,
         seq: u64,
     ) -> Option<Pending> {
-        let key = message.id.as_ref().map(jsonrpc::id_key)?;
+        let id = message.id.as_ref()?;
+        if id.is_null() {
+            // Parse and invalid-request errors can legitimately have no correlatable id.
+            return None;
+        }
+        let key = jsonrpc::id_key(id);
         let from_client = self.from_client;
         match message.kind {
             Kind::Request => {
                 let document_version = text_document_uri(params)
                     .and_then(|uri| self.protocol.documents.get(uri))
                     .map(|d| d.document.version);
-                let own = if from_client {
-                    &mut self.protocol.pending_client
-                } else {
-                    &mut self.protocol.pending_server
-                };
-                let duplicate = own.contains_key(&key);
-                own.insert(
-                    key.clone(),
-                    Pending {
-                        seq,
-                        method: method.to_string(),
-                        params: params.clone(),
-                        document_version,
-                    },
-                );
-                if duplicate {
-                    self.error(
-                        "jsonrpc/duplicate-request-id",
-                        format!("the id {key} is already used by a request without a response"),
-                    );
+                match self.own_pending().entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        let key = entry.key().clone();
+                        self.error(
+                            "jsonrpc/duplicate-request-id",
+                            format!("the id {key} is already used by a request without a response"),
+                        );
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(Pending {
+                            seq,
+                            method: method.to_string(),
+                            params: params.clone(),
+                            document_version,
+                        });
+                    }
                 }
                 None
             }
@@ -794,7 +865,13 @@ impl Check<'_> {
     fn on_request(&mut self, method: &str, params: &Value, id: Option<&Value>) {
         let key = id.map(jsonrpc::id_key);
         match method {
-            "initialize" if self.from_client => {
+            "initialize"
+                if self.from_client
+                    && (self.protocol.initialize_seq.is_none()
+                        || self.protocol.initialize_retry_allowed) =>
+            {
+                self.protocol.initialize_answered = false;
+                self.protocol.initialize_retry_allowed = false;
                 self.protocol.client_capabilities = params["capabilities"].clone();
                 self.protocol.initialize_seq = key
                     .as_ref()
@@ -807,22 +884,6 @@ impl Check<'_> {
                     .as_ref()
                     .and_then(|k| self.protocol.pending_client.get(k))
                     .map(|p| p.seq);
-            }
-            "client/registerCapability" if !self.from_client => {
-                for r in params["registrations"].as_array().into_iter().flatten() {
-                    if let (Some(id), Some(m)) = (r["id"].as_str(), r["method"].as_str()) {
-                        self.protocol
-                            .registrations
-                            .insert(id.to_string(), m.to_string());
-                    }
-                }
-            }
-            "client/unregisterCapability" if !self.from_client => {
-                for r in params["unregisterations"].as_array().into_iter().flatten() {
-                    if let Some(id) = r["id"].as_str() {
-                        self.protocol.registrations.remove(id);
-                    }
-                }
             }
             "window/workDoneProgress/create" if !self.from_client => {
                 if let (Some(token), Some(key)) = (token_key(&params["token"]), key.clone()) {
@@ -857,7 +918,9 @@ impl Check<'_> {
             ("workDoneToken", TokenOrigin::WorkDone),
             ("partialResultToken", TokenOrigin::PartialResult),
         ] {
-            if let Some(token) = token_key(&params[field]) {
+            if self.from_client
+                && let Some(token) = token_key(&params[field])
+            {
                 self.protocol.tokens.insert(
                     token,
                     Token {
@@ -878,7 +941,11 @@ impl Check<'_> {
             let issues = model::model().validate(ty, result, "/result");
             self.issues(issues);
         }
-        let cancelled = self.protocol.cancelled.remove(&key);
+        let cancelled = if self.from_client {
+            self.protocol.cancelled_server.remove(&key)
+        } else {
+            self.protocol.cancelled_client.remove(&key)
+        };
         if value["error"]["code"].as_i64() == Some(REQUEST_CANCELLED) && !cancelled {
             self.warning(
                 "cancel/cancelled-without-request",
@@ -887,10 +954,52 @@ impl Check<'_> {
         }
         let succeeded = value.get("result").is_some();
         match pending.method.as_str() {
-            "initialize" if !self.from_client => {
+            "initialize"
+                if !self.from_client && Some(pending.seq) == self.protocol.initialize_seq =>
+            {
                 self.protocol.initialize_answered = true;
+                self.protocol.initialize_succeeded = succeeded;
+                self.protocol.initialize_retry_allowed =
+                    value["error"]["data"]["retry"].as_bool() == Some(true);
                 if succeeded {
                     self.initialize_result(&value["result"]);
+                }
+            }
+            "client/registerCapability"
+                if self.from_client && value.get("result") == Some(&Value::Null) =>
+            {
+                for registration in pending.params["registrations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(id), Some(method)) =
+                        (registration["id"].as_str(), registration["method"].as_str())
+                    {
+                        self.protocol
+                            .registrations
+                            .insert(id.to_string(), method.to_string());
+                    }
+                }
+            }
+            "client/unregisterCapability"
+                if self.from_client && value.get("result") == Some(&Value::Null) =>
+            {
+                for registration in pending.params["unregisterations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(id), Some(method)) =
+                        (registration["id"].as_str(), registration["method"].as_str())
+                        && self
+                            .protocol
+                            .registrations
+                            .get(id)
+                            .is_some_and(|registered| registered == method)
+                    {
+                        self.protocol.registrations.remove(id);
+                    }
                 }
             }
             "window/workDoneProgress/create" if self.from_client => {
@@ -921,9 +1030,11 @@ impl Check<'_> {
             }
         }
         let request = Some(key);
-        self.protocol
-            .tokens
-            .retain(|_, t| !(t.request == request && t.origin == TokenOrigin::PartialResult));
+        if !self.from_client {
+            self.protocol
+                .tokens
+                .retain(|_, t| !(t.request == request && t.origin == TokenOrigin::PartialResult));
+        }
     }
 
     fn initialize_result(&mut self, result: &Value) {
@@ -967,6 +1078,9 @@ impl Check<'_> {
 
     fn on_notification(&mut self, method: &str, params: &Value) {
         match method {
+            "initialized" if self.from_client && self.protocol.initialize_succeeded => {
+                self.protocol.initialized = true;
+            }
             "exit" if self.from_client => self.protocol.exit_sent = true,
             "textDocument/didOpen" if self.from_client => self.did_open(params),
             "textDocument/didChange" if self.from_client => self.did_change(params),
@@ -985,14 +1099,15 @@ impl Check<'_> {
                 self.publish_diagnostics(params)
             }
             "$/cancelRequest" => {
-                if let Some(key) = token_key(&params["id"]) {
-                    let own = if self.from_client {
-                        &self.protocol.pending_client
-                    } else {
-                        &self.protocol.pending_server
-                    };
-                    if own.contains_key(&key) {
-                        self.protocol.cancelled.insert(key);
+                let id = &params["id"];
+                if jsonrpc::is_message_id(id) {
+                    let key = jsonrpc::id_key(id);
+                    if self.own_pending().contains_key(&key) {
+                        if self.from_client {
+                            self.protocol.cancelled_client.insert(key);
+                        } else {
+                            self.protocol.cancelled_server.insert(key);
+                        }
                     } else {
                         self.warning(
                             "cancel/unknown-request",
@@ -1505,13 +1620,62 @@ mod tests {
             f.server(json!({"jsonrpc": "2.0", "id": 8, "method": "client/registerCapability", "params": {"registrations": [{"id": "r", "method": "textDocument/hover"}]}}))
                 .is_empty()
         );
+        assert_eq!(hover(&mut f), vec!["capability/server-did-not-declare"]);
+        let reply = |id| json!({"jsonrpc": "2.0", "id": id, "result": null});
+        f.client(
+            json!({"jsonrpc": "2.0", "id": 8, "error": {"code": -32603, "message": "refused"}}),
+        );
+        assert_eq!(hover(&mut f), vec!["capability/server-did-not-declare"]);
+        f.server(json!({"jsonrpc": "2.0", "id": 9, "method": "client/registerCapability", "params": {"registrations": [{"id": "r", "method": "textDocument/hover"}]}}));
+        assert!(f.client(reply(9)).is_empty());
+        assert!(hover(&mut f).is_empty());
+
+        let unregister = |id| json!({"jsonrpc": "2.0", "id": id, "method": "client/unregisterCapability", "params": {"unregisterations": [{"id": "r", "method": "textDocument/hover"}]}});
+        f.server(unregister(10));
+        f.client(
+            json!({"jsonrpc": "2.0", "id": 10, "error": {"code": -32603, "message": "refused"}}),
+        );
+        assert!(hover(&mut f).is_empty());
+        f.server(unregister(11));
+        assert!(f.client(reply(11)).is_empty());
+        assert_eq!(hover(&mut f), vec!["capability/server-did-not-declare"]);
+    }
+
+    #[test]
+    fn the_client_can_retry_an_initialize_error_that_allows_it() {
+        let (events, _) = broadcast::channel(64);
+        let mut f = Fixture {
+            monitor: Monitor::new(1, vec![], false, events, None),
+            next_id: 100,
+        };
         assert!(
             f.client_request(
-                "textDocument/hover",
-                json!({"textDocument": {"uri": "file:///a"}, "position": {"line": 0, "character": 0}})
+                "initialize",
+                json!({"processId": null, "rootUri": null, "capabilities": {}})
             )
             .is_empty()
         );
+        assert!(f.server(json!({"jsonrpc": "2.0", "id": 101, "error": {"code": -32603, "message": "try again", "data": {"retry": true}}})).is_empty());
+        assert_eq!(
+            f.notify("initialized", json!({})),
+            vec!["lifecycle/initialized-without-success"],
+        );
+        assert!(
+            f.client_request(
+                "initialize",
+                json!({"processId": null, "rootUri": null, "capabilities": {}})
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            f.notify("initialized", json!({})),
+            vec!["lifecycle/client-message-before-initialize-result"],
+        );
+        assert!(
+            f.server(json!({"jsonrpc": "2.0", "id": 102, "result": {"capabilities": {}}}))
+                .is_empty()
+        );
+        assert!(f.notify("initialized", json!({})).is_empty());
     }
 
     #[test]
@@ -1707,6 +1871,68 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_is_scoped_to_the_request_sender() {
+        let mut f = Fixture::new(
+            json!({"window": {"showMessage": {}}}),
+            json!({"hoverProvider": true}),
+        );
+        assert!(hover(&mut f).is_empty());
+        let id = f.next_id;
+        assert!(f.server(json!({"jsonrpc": "2.0", "id": id, "method": "window/showMessageRequest", "params": {"type": 3, "message": "test"}})).is_empty());
+        assert!(f.notify("$/cancelRequest", json!({"id": id})).is_empty());
+        let cancelled =
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32800, "message": "cancelled"}});
+        assert_eq!(
+            f.client(cancelled.clone()),
+            vec!["cancel/cancelled-without-request"]
+        );
+        assert!(f.server(cancelled).is_empty());
+    }
+
+    #[test]
+    fn duplicate_ids_and_malformed_responses_do_not_replace_a_pending_request() {
+        let mut f = Fixture::new(json!({}), json!({"hoverProvider": true}));
+        assert!(hover(&mut f).is_empty());
+        let id = f.next_id;
+        assert_eq!(
+            f.client(json!({"jsonrpc": "2.0", "id": id, "method": "$/test"})),
+            vec!["jsonrpc/duplicate-request-id"],
+        );
+        assert_eq!(
+            f.server(json!({"jsonrpc": "2.0", "id": id})),
+            vec!["jsonrpc/response-without-result"],
+        );
+        assert_eq!(
+            f.server(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603}})),
+            vec!["jsonrpc/error-message"],
+        );
+        assert!(
+            f.server(json!({"jsonrpc": "2.0", "id": id, "result": null}))
+                .is_empty()
+        );
+        let messages = f.monitor.messages(None);
+        assert_eq!(messages.last().unwrap().paired_seq, Some(4));
+        assert_eq!(
+            messages.last().unwrap().method.as_deref(),
+            Some("textDocument/hover")
+        );
+        assert!(
+            f.client(json!({"jsonrpc": "2.0", "id": id, "method": "$/test"}))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_uncorrelatable_error_is_not_a_response_to_an_unknown_request() {
+        let mut f = Fixture::new(json!({}), json!({}));
+        assert!(f.server(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})).is_empty());
+        assert_eq!(
+            f.server(json!({"jsonrpc": "2.0", "id": null, "result": null})),
+            vec!["jsonrpc/response-id-type"],
+        );
+    }
+
+    #[test]
     fn a_finding_added_later_is_recorded_and_sent_again() {
         let path = std::env::temp_dir().join(format!(
             "lsp-touchstone-add-finding-{}.ndjson",
@@ -1877,6 +2103,7 @@ mod tests {
         assert_eq!(hover(&mut f), vec!["capability/server-did-not-declare"]);
 
         f.server(json!({"jsonrpc": "2.0", "id": 4, "method": "client/registerCapability", "params": registration}));
+        f.client(json!({"jsonrpc": "2.0", "id": 4, "result": null}));
         let unregistration =
             json!({"unregisterations": [{"id": "r", "method": "textDocument/hover"}]});
         assert_eq!(
@@ -1885,6 +2112,7 @@ mod tests {
         );
         assert!(hover(&mut f).is_empty());
         f.server(json!({"jsonrpc": "2.0", "id": 5, "method": "client/unregisterCapability", "params": unregistration}));
+        f.client(json!({"jsonrpc": "2.0", "id": 5, "result": null}));
         assert_eq!(hover(&mut f), vec!["capability/server-did-not-declare"]);
     }
 

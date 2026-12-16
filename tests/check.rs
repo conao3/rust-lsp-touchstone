@@ -363,3 +363,145 @@ fn check_frames_reads_piped_stdin_for_dev_stdin() {
     assert_eq!(result["Frames"].as_array().unwrap().len(), 1);
     assert!(result["Fatal"].is_null());
 }
+
+#[test]
+fn replay_reports_handshake_misordering_on_the_client_only() {
+    let dir = scratch("handshake");
+    let record = dir.join("record.ndjson");
+    let messages = [
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": null, "capabilities": {}}}),
+        ),
+        (
+            "server-to-client",
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "$/early"}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"processId": null, "rootUri": null, "capabilities": {}}}),
+        ),
+        (
+            "server-to-client",
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"capabilities": {}}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+        ),
+        (
+            "server-to-client",
+            json!({"jsonrpc": "2.0", "id": 3, "result": null}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "exit"}),
+        ),
+    ];
+    let mut out = fs::File::create(&record).unwrap();
+    for (i, (direction, body)) in messages.into_iter().enumerate() {
+        writeln!(out, "{}", json!({"SessionId": 1, "Seq": i + 1, "Direction": direction, "Body": body.to_string(), "Findings": []})).unwrap();
+    }
+    drop(out);
+    let args = [
+        "check",
+        "check-record",
+        "--record-file",
+        record.to_str().unwrap(),
+        "--target",
+    ];
+    let (code, client) = run(&[args.as_slice(), &["client"]].concat());
+    assert_eq!(code, Some(254), "{client:#}");
+    assert_eq!(client["Errors"], 3);
+    assert_eq!(
+        codes(&client),
+        vec![
+            (
+                3,
+                "lifecycle/client-message-before-initialized".into(),
+                "replay".into()
+            ),
+            (5, "lifecycle/initialized-repeated".into(), "replay".into()),
+            (6, "lifecycle/initialize-repeated".into(), "replay".into()),
+        ]
+    );
+    let (code, server) = run(&[args.as_slice(), &["server"]].concat());
+    assert_eq!(code, Some(0), "{server:#}");
+    assert_eq!(server["CounterpartFindings"], 3);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lossy_frames_do_not_change_the_state_of_a_replayed_session() {
+    let dir = scratch("lossy-frame");
+    let record = dir.join("record.ndjson");
+    let mut out = fs::File::create(&record).unwrap();
+    let messages = [
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": null, "capabilities": {}}}),
+        ),
+        (
+            "server-to-client",
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+        ),
+        (
+            "server-to-client",
+            json!({"jsonrpc": "2.0", "id": 2, "result": null}),
+        ),
+        (
+            "client-to-server",
+            json!({"jsonrpc": "2.0", "method": "exit", "params": {"bad": "�"}}),
+        ),
+    ];
+    for (i, (direction, body)) in messages.into_iter().enumerate() {
+        let findings = if i == 5 {
+            json!([{"Code": "framing/content-not-utf8", "Severity": "error", "Message": "invalid UTF-8"}])
+        } else {
+            json!([])
+        };
+        writeln!(out, "{}", json!({"SessionId": 1, "Seq": i + 1, "Direction": direction, "Body": body.to_string(), "Findings": findings})).unwrap();
+    }
+    writeln!(
+        out,
+        "{}",
+        json!({"SessionEnd": {"SessionId": 1, "EndedBy": "client"}})
+    )
+    .unwrap();
+    drop(out);
+    let (code, report) = run(&[
+        "check",
+        "check-record",
+        "--record-file",
+        record.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(254), "{report:#}");
+    assert_eq!(
+        codes(&report),
+        vec![
+            (4, "lifecycle/exit-not-sent".into(), "replay".into()),
+            (6, "framing/content-not-utf8".into(), "record".into()),
+        ]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

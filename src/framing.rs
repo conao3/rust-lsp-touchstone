@@ -7,6 +7,8 @@ use serde::Serialize;
 
 use crate::finding::{Finding, Severity};
 
+pub(crate) const INVALID_UTF8: &str = "framing/content-not-utf8";
+
 const DEFAULT_MIME: &str = "application/vscode-jsonrpc";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -127,7 +129,17 @@ impl<R: BufRead> FrameReader<R> {
                     ));
                 }
                 match value.trim().parse::<usize>() {
-                    Ok(length) => content_length = Some(length),
+                    Ok(length) if content_length.is_none_or(|first| first == length) => {
+                        content_length = Some(length);
+                    }
+                    Ok(_) => {
+                        return Err(FramingError::Fatal(Finding::new(
+                            Severity::Error,
+                            "framing/duplicate-content-length",
+                            "conflicting Content-Length fields make the end of the frame ambiguous",
+                            line_offset,
+                        )));
+                    }
                     Err(_) => {
                         return Err(FramingError::Fatal(Finding::new(
                             Severity::Error,
@@ -185,7 +197,7 @@ impl<R: BufRead> FrameReader<R> {
         match std::str::from_utf8(&body) {
             Err(_) => findings.push(Finding::new(
                 Severity::Error,
-                "framing/content-not-utf8",
+                INVALID_UTF8,
                 "the content is not valid UTF-8",
                 body_offset,
             )),
@@ -364,6 +376,44 @@ mod tests {
                 "framing/unknown-header-field"
             ]
         );
+    }
+
+    #[test]
+    fn conflicting_content_lengths_stop_at_the_second_header() {
+        let (frames, err) = read_all(b"Content-Length: 2\r\ncontent-length: 3\r\n\r\n{}");
+        assert!(frames.is_empty());
+        let Some(FramingError::Fatal(finding)) = err else {
+            panic!("expected a fatal framing finding");
+        };
+        assert_eq!(finding.code, "framing/duplicate-content-length");
+        assert_eq!(finding.offset, 19);
+    }
+
+    #[test]
+    fn fragmented_reads_keep_byte_offsets_and_recover_after_bad_content() {
+        let input = b"Content-Length: 3\r\n\r\n\"\xff\"Content-Length: 2\r\n\r\n{}";
+        let mut reader = FrameReader::new(io::BufReader::with_capacity(1, &input[..]));
+        let malformed = reader.read_frame().unwrap().unwrap();
+        assert_eq!(malformed.body, b"\"\xff\"");
+        assert_eq!(codes(&malformed), vec![INVALID_UTF8]);
+        assert_eq!(malformed.findings[0].offset, 21);
+        let next = reader.read_frame().unwrap().unwrap();
+        assert_eq!(next.offset, 24);
+        assert_eq!(next.body, b"{}");
+        assert!(next.findings.is_empty());
+        assert!(reader.read_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn malformed_json_uses_its_body_offset_without_losing_the_next_frame() {
+        let (frames, err) = read_all(
+            b"Content-Length: 2\r\n\r\n{}Content-Length: 1\r\n\r\n{Content-Length: 2\r\n\r\n[]",
+        );
+        assert!(err.is_none());
+        assert_eq!(frames.len(), 3);
+        assert_eq!(codes(&frames[1]), vec!["framing/content-not-json"]);
+        assert_eq!(frames[1].findings[0].offset, 44);
+        assert!(frames[2].findings.is_empty());
     }
 
     #[test]

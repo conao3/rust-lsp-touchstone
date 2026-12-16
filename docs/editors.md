@@ -114,3 +114,17 @@ vary between runs with rust-analyzer's indexing; the table lists what appeared o
   gets no response at all.
 - Neovim sends `shutdown` twice when `client:stop()` is followed by quitting before the client
   has stopped; the script waits for the client to go away before quitting.
+
+### Handshake and transport regression run
+
+After changing the initialization and transport checks, all ten sessions completed in the
+pinned editor shell. None triggered a new initialize/initialized lifecycle finding. Each table
+cell gives errors / warnings from one run; rust-analyzer indexing can make the counts vary.
+
+| Editor | Strict server | rust-analyzer through the proxy |
+|---|---:|---:|
+| eglot | 0 / 2 | 1 / 29 |
+| lsp-mode | 0 / 2 | 2 / 19 |
+| Neovim | 0 / 0 | 0 / 22 |
+| Helix | 0 / 0 | 2 / 24 |
+| VS Code | 0 / 0 | 1 / 35 |

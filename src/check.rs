@@ -19,6 +19,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::finding::{Finding, Severity};
+use crate::framing::INVALID_UTF8;
 use crate::jsonrpc::Kind;
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor, SessionState};
 use crate::session::{Session, SessionOptions};
@@ -209,12 +211,36 @@ fn replay(id: u64, session: &RecordedSession) -> io::Result<Vec<LoggedMessage>> 
         let body = message["Body"].as_str().unwrap_or_default().to_string();
         let auto = message["Auto"].as_bool().unwrap_or(false);
         let offset = message["Offset"].as_u64().unwrap_or(0);
+        let mut frame_findings = Vec::new();
+        if message["Findings"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|f| f["Code"] == INVALID_UTF8))
+        {
+            frame_findings.push(Finding::new(
+                Severity::Error,
+                INVALID_UTF8,
+                "the content is not valid UTF-8",
+                offset,
+            ));
+        }
         match message["Direction"].as_str() {
             Some("client-to-server") => {
-                monitor.observe(Direction::ClientToServer, body, offset, Vec::new(), auto);
+                monitor.observe(
+                    Direction::ClientToServer,
+                    body,
+                    offset,
+                    frame_findings,
+                    auto,
+                );
             }
             Some("server-to-client") => {
-                monitor.observe(Direction::ServerToClient, body, offset, Vec::new(), auto);
+                monitor.observe(
+                    Direction::ServerToClient,
+                    body,
+                    offset,
+                    frame_findings,
+                    auto,
+                );
             }
             _ => {
                 monitor.observe_stderr(body);

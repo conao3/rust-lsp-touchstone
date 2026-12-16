@@ -16,7 +16,7 @@ The base protocol: a header part of `Name: value\r\n` fields ended by `\r\n`, th
 | `framing/missing-content-length` | error | Every header part has `Content-Length`. The stream cannot be read further. |
 | `framing/content-length-unreadable` | error | `Content-Length` is a length. The stream cannot be read further. |
 | `framing/content-length-not-a-number` | error | `Content-Length` is a decimal number without a sign. |
-| `framing/duplicate-content-length` | error | `Content-Length` appears once. |
+| `framing/duplicate-content-length` | error | `Content-Length` appears once. Identical duplicates still allow reading the frame; conflicting lengths make the stream unreadable. |
 | `framing/duplicate-content-type` | error | `Content-Type` appears at most once. |
 | `framing/header-line-terminator` | error | Header lines end with `\r\n`. |
 | `framing/header-field-separator` | error | Name and value are separated by `: `. |
@@ -39,12 +39,12 @@ The base protocol: a header part of `Name: value\r\n` fields ended by `\r\n`, th
 | `jsonrpc/version` | error | `"jsonrpc": "2.0"`. |
 | `jsonrpc/method-not-a-string` | error | `method` is a string. |
 | `jsonrpc/params-structure` | error | `params` is an object or an array when present (never `null`). |
-| `jsonrpc/request-id-type` | error | A request id is an integer or a string. |
-| `jsonrpc/response-id-type` | error | A response id is an integer, a string or `null`. |
+| `jsonrpc/request-id-type` | error | A request id is a signed 32-bit integer or a string. |
+| `jsonrpc/response-id-type` | error | A response id is a signed 32-bit integer or a string, or `null` for an error that cannot be correlated to a request. |
 | `jsonrpc/result-and-error` | error | A response has `result` or `error`, not both. |
 | `jsonrpc/response-without-result` | error | A response has `result` or `error`; success without a value is `"result": null`. |
 | `jsonrpc/error-not-an-object` | error | `error` is an object. |
-| `jsonrpc/error-code` | error | `error.code` is an integer. |
+| `jsonrpc/error-code` | error | `error.code` is a signed 32-bit integer. |
 | `jsonrpc/error-message` | error | `error.message` is a string. |
 | `jsonrpc/unknown-shape` | error | A message is a request, a notification or a response. |
 | `jsonrpc/duplicate-request-id` | error | A side does not reuse the id of its own request that is still waiting. |
@@ -57,6 +57,10 @@ The base protocol: a header part of `Name: value\r\n` fields ended by `\r\n`, th
 |---|---|---|
 | `lifecycle/client-message-before-initialize-result` | error | Until the server answers `initialize`, the client sends no other request or notification (except `exit`); responses to the server's requests are allowed. |
 | `lifecycle/server-message-before-initialize-result` | error | Until it answers `initialize`, the server sends only `window/showMessage`, `window/logMessage`, `telemetry/event`, `window/showMessageRequest` and `$/progress`. |
+| `lifecycle/initialize-repeated` | error | The client does not repeat `initialize` unless its last response was an error with `data.retry: true`. |
+| `lifecycle/initialized-repeated` | error | The client sends `initialized` only once. |
+| `lifecycle/initialized-without-success` | error | The client does not send `initialized` after an `initialize` error. |
+| `lifecycle/client-message-before-initialized` | error | After an `initialize` response, the client must complete initialization before other requests or notifications (except `exit` or an allowed retry). Responses are allowed. |
 | `lifecycle/client-message-after-shutdown` | error | After `shutdown`, the client sends no request or notification but `exit`; responses to the server's requests are allowed. |
 | `lifecycle/shutdown-not-sent` | warning | A client that is done with the server sends `shutdown` before `exit`; a client that ends the session without it left the server to be ended another way. |
 | `lifecycle/exit-not-sent` | warning | After `shutdown` the client sends `exit`; a client that kills the server instead skips the server's own cleanup. |
@@ -87,7 +91,7 @@ Params and results are validated against the meta model: structures with their `
 
 | Code | Severity | Rule |
 |---|---|---|
-| `capability/server-did-not-declare` | error for requests, warning for notifications | The client sends a method only when the server declared its `serverCapability` or registered it dynamically. A `textDocumentSync` number declares open, close and change. |
+| `capability/server-did-not-declare` | error for requests, warning for notifications | The client sends a method only when the server declared its `serverCapability` or registered it dynamically. A dynamic registration or unregistration takes effect after the client accepts it; a `textDocumentSync` number declares open, close and change. |
 | `capability/client-did-not-declare` | error for requests, warning for notifications | The server sends a method only when the client declared its `clientCapability`. Notifications such as `window/showMessage` are commonly sent regardless, hence the warning. |
 | `capability/dynamic-registration-not-supported` | error | The server registers a method dynamically only when the client declared `dynamicRegistration` for it. |
 | `capability/position-encoding-not-offered` | error | The server chooses a position encoding the client offered, or `utf-16`. |

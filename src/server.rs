@@ -28,7 +28,7 @@ use tokio::sync::broadcast;
 use crate::document::{self, Located};
 use crate::finding::{Finding, Severity};
 use crate::framing::{FrameReader, FramingError};
-use crate::jsonrpc;
+use crate::jsonrpc::{self, Kind};
 use crate::model::capability;
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor};
 use crate::position::{self, Encoding};
@@ -138,6 +138,12 @@ impl<W: Write> Server<W> {
                 frame.findings,
                 false,
             );
+            if !matches!(
+                logged.kind,
+                Some(Kind::Request | Kind::Notification | Kind::Response)
+            ) {
+                continue;
+            }
             let Ok(message) = serde_json::from_str::<Value>(&logged.body) else {
                 continue;
             };

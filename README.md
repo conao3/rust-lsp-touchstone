@@ -40,7 +40,7 @@ as a strict reference for checking LSP implementations.
 The three modes share one set of checks, listed with their rules in [docs/rules.md](docs/rules.md):
 
 - framing and JSON-RPC
-- the lifecycle around `initialize` and `shutdown`
+- the lifecycle around `initialize`, `initialized` and `shutdown`
 - params and results against the specification's meta model
 - capabilities in both directions
 - document synchronization and the positions the server returns
@@ -93,6 +93,13 @@ $ lsp-touchstone proxy run-proxy --web-ui-port 4318 --record-file session.ndjson
 The proxy starts the real server, forwards each frame in both directions and checks each message.
 It forwards the content of a frame unchanged, with a fresh `Content-Length` header. With
 `--web-ui-port` it prints the URL of a watch-only web UI to stderr.
+
+Findings on frames the proxy can still forward do not change the language server's exit status.
+The proxy exits with 254 when it cannot recover the framing (for example, when length headers
+disagree), or 255 on transport I/O failure. Once a stream closes or the server exits, the proxy
+gives the remaining transport up to five seconds to finish. If it does not finish, the proxy
+reports a timeout and stops the child. For a conformance score, run `check check-record` on the
+proxy's record.
 
 ### The strict server
 

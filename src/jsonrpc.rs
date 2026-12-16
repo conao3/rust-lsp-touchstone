@@ -73,11 +73,14 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
         let kind = match &id {
             None => Kind::Notification,
             Some(id) => {
-                if !is_request_id(id) {
+                if !is_message_id(id) {
                     error(
                         "jsonrpc/request-id-type",
-                        format!("the id of a request must be an integer or a string, not {id}"),
+                        format!(
+                            "the id of a request must be a signed 32-bit integer or a string, not {id}"
+                        ),
                     );
+                    return invalid;
                 }
                 Kind::Request
             }
@@ -96,22 +99,36 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
         );
         return invalid;
     };
-    if !is_request_id(&id) && !id.is_null() {
+    let has_error = object.contains_key("error");
+    if !(is_message_id(&id) || id.is_null() && has_error) {
         error(
             "jsonrpc/response-id-type",
-            format!("the id of a response must be an integer, a string or null, not {id}"),
+            format!(
+                "the id of a response must be a signed 32-bit integer or a string (null for uncorrelatable errors), not {id}"
+            ),
         );
+        return invalid;
     }
     match (object.get("result"), object.get("error")) {
-        (Some(_), Some(_)) => error(
-            "jsonrpc/result-and-error",
-            "a response must not have both \"result\" and \"error\"".to_string(),
-        ),
-        (None, None) => error(
-            "jsonrpc/response-without-result",
-            "a response must have \"result\" or \"error\"; a successful response without a value has \"result\": null".to_string(),
-        ),
-        (None, Some(err)) => check_error_object(err, &mut error),
+        (Some(_), Some(_)) => {
+            error(
+                "jsonrpc/result-and-error",
+                "a response must not have both \"result\" and \"error\"".to_string(),
+            );
+            return invalid;
+        }
+        (None, None) => {
+            error(
+                "jsonrpc/response-without-result",
+                "a response must have \"result\" or \"error\"; a successful response without a value has \"result\": null".to_string(),
+            );
+            return invalid;
+        }
+        (None, Some(err)) => {
+            if !check_error_object(err, &mut error) {
+                return invalid;
+            }
+        }
         (Some(_), None) => {}
     }
     Classified {
@@ -121,30 +138,36 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
     }
 }
 
-fn is_request_id(id: &Value) -> bool {
-    id.is_string() || id.as_i64().is_some() || id.as_u64().is_some()
+pub(crate) fn is_message_id(id: &Value) -> bool {
+    id.is_string() || id.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
 }
 
-fn check_error_object(err: &Value, error: &mut impl FnMut(&'static str, String)) {
+fn check_error_object(err: &Value, error: &mut impl FnMut(&'static str, String)) -> bool {
     let Some(object) = err.as_object() else {
         error(
             "jsonrpc/error-not-an-object",
             "\"error\" must be an object".to_string(),
         );
-        return;
+        return false;
     };
-    if object.get("code").and_then(Value::as_i64).is_none() {
+    let valid_code = object
+        .get("code")
+        .and_then(Value::as_i64)
+        .is_some_and(|n| i32::try_from(n).is_ok());
+    let valid_message = object.get("message").is_some_and(Value::is_string);
+    if !valid_code {
         error(
             "jsonrpc/error-code",
-            "\"error.code\" must be an integer".to_string(),
+            "\"error.code\" must be a signed 32-bit integer".to_string(),
         );
     }
-    if !object.get("message").is_some_and(Value::is_string) {
+    if !valid_message {
         error(
             "jsonrpc/error-message",
             "\"error.message\" must be a string".to_string(),
         );
     }
+    valid_code && valid_message
 }
 
 #[cfg(test)]
@@ -172,6 +195,26 @@ mod tests {
         let (c, f) = run(json!({"jsonrpc": "2.0", "id": "a", "result": null}));
         assert_eq!(c.kind, Kind::Response);
         assert!(f.is_empty());
+    }
+
+    #[test]
+    fn lsp_ids_use_the_signed_integer_range_and_preserve_string_identity() {
+        let request = |id: Value| json!({"jsonrpc": "2.0", "method": "$/test", "id": id});
+        for id in [json!(i32::MIN), json!(i32::MAX), json!("1")] {
+            let (classified, findings) = run(request(id));
+            assert_eq!(classified.kind, Kind::Request);
+            assert!(findings.is_empty());
+        }
+        for id in [
+            json!(i64::from(i32::MIN) - 1),
+            json!(i64::from(i32::MAX) + 1),
+            json!(null),
+        ] {
+            let (classified, findings) = run(request(id));
+            assert_eq!(classified.kind, Kind::Invalid);
+            assert_eq!(findings, vec!["jsonrpc/request-id-type"]);
+        }
+        assert_ne!(id_key(&json!(1)), id_key(&json!("1")));
     }
 
     #[test]
