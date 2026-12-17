@@ -7,6 +7,10 @@
     treefmt-nix.url = "github:numtide/treefmt-nix";
     lean-rs.url = "github:conao3/lean-rs/v0.5.0?dir=Rust";
     lean-rs.inputs.nixpkgs.follows = "nixpkgs";
+    leankeel = {
+      url = "github:conao3/rust-leankeel/a5815bf6a1432902444e14514e26b9421ea0a1f0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -24,6 +28,7 @@
           config,
           pkgs,
           inputs',
+          system,
           ...
         }:
         {
@@ -53,7 +58,10 @@
                 rustc
                 rustfmt
               ])
-              ++ [ inputs'.lean-rs.packages.lean-rust ];
+              ++ [
+                inputs'.lean-rs.packages.lean-rust
+                inputs.leankeel.packages.${system}.default
+              ];
           };
 
           devShells.editors = pkgs.mkShell {

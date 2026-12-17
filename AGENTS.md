@@ -111,8 +111,7 @@ The progress theorems are:
 - `begin_reports_end`: begin, any number of reports and completion reach the ended state.
 
 `audit/` is a separate Lake package requiring `../lean` and
-[leanassay](https://github.com/conao3/lean-leanassay) at
-`ef054d7c45ab4f9e14a201ae7e3bfbe9dd080abb`. Its three modules import each generated
+[leanassay](https://github.com/conao3/lean-leanassay). Its three modules import each generated
 `proved` namespace separately. The audit covers all four generated functions called from
 Rust; every additional generated entry point needs useful theorems and an `#assay` line.
 `make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
@@ -133,6 +132,10 @@ All four entry points participate in the audit. Their helper functions have the 
 and transition theorems listed above; the String theorems lift those properties to the API.
 
 ## Verification
+
+Leankeel checks `lean/LeanRustGen` against `leankeel.toml` in
+`make check`. Keep all six rules at `deny` for the proofs. `make audit` pins leanassay
+to `bec28b8c18267608db23af7d22b989170011a2d2` and treats warnings as errors.
 
 ```console
 $ nix develop --command make check

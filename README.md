@@ -201,8 +201,14 @@ $ lsp-touchstone --output table framing check-frames --input-file /dev/stdin < r
 
 ## Development
 
+CI runs `make check`. After Lake builds the proofs with `--wfail`,
+[Leankeel](https://github.com/conao3/rust-leankeel) checks `lean/LeanRustGen`
+using [leankeel.toml](leankeel.toml). It rejects `sorry`, custom axioms, dependencies on
+nonstandard axioms, unsafe declarations, external declarations and `implemented_by`.
+
 ```console
 $ nix develop --command make check
+$ nix develop --command make audit
 $ nix build
 $ nix run . -- help
 ```
