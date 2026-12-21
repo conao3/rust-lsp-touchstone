@@ -57,7 +57,11 @@ and the replacement of a changed range.
 
 ## Install
 
-lsp-touchstone builds with Nix:
+```sh
+cargo install lsp-touchstone
+```
+
+You can also run or build the CLI with Nix.
 
 ```console
 $ nix run github:conao3/rust-lsp-touchstone -- help
@@ -221,6 +225,18 @@ changing one of these functions or its theorems.
 `make check-editors` runs eglot,
 lsp-mode, Neovim, Helix and VS Code (VSCodium) in the `editors` dev shell, against the strict
 server and against rust-analyzer behind the proxy, and prints the findings of each session.
+
+## Release
+
+Once crates.io Trusted Publishing is configured for `release.yml`, maintainers can
+publish a patch release from `master` with GitHub CLI.
+
+```sh
+gh workflow run release.yml --repo conao3/rust-lsp-touchstone --ref master -f version_bump=patch
+```
+
+Use `minor` or `major` for larger version bumps. The workflow updates Cargo and Nix,
+pushes the commit and annotated tag together, publishes the crate and creates a GitHub Release.
 
 ## License
 
