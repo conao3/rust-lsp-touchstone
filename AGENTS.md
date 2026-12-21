@@ -117,7 +117,7 @@ Rust; every additional generated entry point needs useful theorems and an `#assa
 `make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
 generated function or a theorem. It rejects missing theorems, holes, vacuous hypotheses and functions
 whose theorems reject zero mutants. Equivalence describes the inputs tried by the audit.
-The position audit builds strings from Assay's Unicode character generator, covering every
+The position audit builds strings from Leanassay's Unicode character generator, covering every
 UTF-8 and UTF-16 width, and derives `Inhabited Resolution` locally to enable its default-value
 mutant. These instances apply to the audit module.
 
@@ -135,7 +135,7 @@ and transition theorems listed above; the String theorems lift those properties 
 
 Leankeel checks `lean/LeanRustGen` against `leankeel.toml` in
 `make check`. Keep all six rules at `deny` for the proofs. `make audit` pins leanassay
-to `bec28b8c18267608db23af7d22b989170011a2d2` and treats warnings as errors.
+to `da091b2d76c449ecb2894de1e7f9650c5a2edb0f` and treats warnings as errors.
 
 ```console
 $ nix develop --command make check
