@@ -1996,9 +1996,11 @@ mod tests {
 
     #[test]
     fn a_finding_added_later_is_recorded_and_sent_again() {
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "lsp-touchstone-add-finding-{}.ndjson",
-            std::process::id()
+            "lsp-touchstone-add-finding-{}-{}.ndjson",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_file(&path);
         let record = File::options()
@@ -2287,9 +2289,11 @@ mod tests {
 
     #[test]
     fn the_record_ends_with_who_ended_the_session() {
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "lsp-touchstone-session-end-{}.ndjson",
-            std::process::id()
+            "lsp-touchstone-session-end-{}-{}.ndjson",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_file(&path);
         let record = File::options()

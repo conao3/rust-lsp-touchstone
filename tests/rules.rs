@@ -1,7 +1,9 @@
-//! docs/rules.md lists every finding code used in src/, and nothing else.
+//! docs/rules.md lists every finding code used in src/, and nothing else, with valid severities
+//! and non-empty descriptions.
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 const AREAS: &[&str] = &[
     "framing",
@@ -14,6 +16,12 @@ const AREAS: &[&str] = &[
     "cancel",
     "progress",
     "client",
+];
+
+const VALID_SEVERITIES: &[&str] = &[
+    "error",
+    "warning",
+    "error for requests, warning for notifications",
 ];
 
 /// The `<area>/<name>` codes in `text` that start right after `quote` and end at the next one.
@@ -39,16 +47,36 @@ fn codes(text: &str, quote: char) -> BTreeSet<String> {
     found
 }
 
-#[test]
-fn every_code_is_documented() {
-    let mut used = BTreeSet::new();
-    for entry in fs::read_dir("src").unwrap() {
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            used.extend(codes(&fs::read_to_string(path).unwrap(), '"'));
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
         }
     }
-    let documented = codes(&fs::read_to_string("docs/rules.md").unwrap(), '`');
+}
+
+fn strip_cfg_test(source: &str) -> &str {
+    match source.find("#[cfg(test)]") {
+        Some(pos) => &source[..pos],
+        None => source,
+    }
+}
+
+#[test]
+fn every_code_is_documented() {
+    let mut files = Vec::new();
+    collect_rs_files(Path::new("src"), &mut files);
+    files.sort();
+    let mut used = BTreeSet::new();
+    for path in files {
+        let source = fs::read_to_string(path).unwrap();
+        used.extend(codes(strip_cfg_test(&source), '"'));
+    }
+    let rules = fs::read_to_string("docs/rules.md").unwrap();
+    let documented = codes(&rules, '`');
     let missing: Vec<_> = used.difference(&documented).collect();
     let stale: Vec<_> = documented.difference(&used).collect();
     assert!(
@@ -58,5 +86,30 @@ fn every_code_is_documented() {
     assert!(
         stale.is_empty(),
         "codes in docs/rules.md that src/ does not use: {stale:?}"
+    );
+
+    let mut rows = 0usize;
+    for line in rules.lines() {
+        if !line.starts_with("| `") {
+            continue;
+        }
+        let cols: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+        assert_eq!(cols.len(), 3, "unexpected rule row format: {line}");
+        assert!(
+            VALID_SEVERITIES.contains(&cols[1]),
+            "invalid severity {:?} in row: {line}",
+            cols[1]
+        );
+        assert!(
+            !cols[2].is_empty(),
+            "empty description in row: {line}"
+        );
+        rows += 1;
+    }
+    assert_eq!(
+        rows,
+        documented.len(),
+        "table row count ({rows}) must match documented code count ({})",
+        documented.len()
     );
 }

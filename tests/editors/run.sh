@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Runs eglot and Neovim against the strict server and against rust-analyzer behind the proxy,
-# records every session, and prints the findings of each. The findings are about the editors and
-# the server under test; this script fails only when a run itself fails.
+# Runs eglot, lsp-mode, Neovim, Helix, and VS Code (VSCodium) against the strict server and against
+# rust-analyzer behind the proxy, records every session, and scores each record with
+# `lsp-touchstone check check-record`. The findings are about the editors and the server under test;
+# this script fails only when a run itself fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,21 +43,12 @@ run() {
     failed=1
     return
   fi
-  local messages errors warnings
-  # A message whose findings grow later is recorded again; the last line of a seq wins.
-  local final="$dir/final.json"
-  jq -s 'map(select(.Seq)) | group_by(.Seq) | map(last)' "$record" > "$final"
-  messages=$(jq length "$final")
-  errors=$(jq '[.[].Findings[] | select(.Severity == "error")] | length' "$final")
-  warnings=$(jq '[.[].Findings[] | select(.Severity == "warning")] | length' "$final")
-  printf '\n## %s, %s: %s messages, %s errors, %s warnings\n' "$editor" "$mode" "$messages" "$errors" "$warnings"
-  jq -r '[.[] | . as $m | .Findings[] | {Severity, Code, Direction: $m.Direction, Method: ($m.Method // "")}]
-    | group_by([.Severity, .Code, .Direction, .Method])
-    | map("- \(.[0].Severity) \(.[0].Code) (\(.[0].Direction) \(.[0].Method)): \(length)") | .[]' "$final"
-  # An editor that kills the server after shutdown leaves no session end in the record.
-  jq -r 'if (map(select(.Method == "shutdown" and .Kind == "request")) | length) > 0
-      and (map(select(.Method == "exit")) | length) == 0
-    then "- note: no exit after shutdown; the editor ended the process" else empty end' "$final"
+  local target=both
+  if [ "$mode" = server ]; then
+    target=client
+  fi
+  printf '\n## %s, %s\n' "$editor" "$mode"
+  "$bin" --output table check check-record --target "$target" --record-file "$record" || true
 }
 
 failed=0

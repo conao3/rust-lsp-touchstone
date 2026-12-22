@@ -128,6 +128,8 @@ impl<R: BufRead> FrameReader<R> {
                         line_offset,
                     ));
                 }
+                // Leniently trim and parse (e.g. "+5", " 5", "5 ") so we can keep reading
+                // subsequent frames after recording `framing/content-length-not-a-number`.
                 match value.trim().parse::<usize>() {
                     Ok(length) if content_length.is_none_or(|first| first == length) => {
                         content_length = Some(length);
@@ -429,5 +431,95 @@ mod tests {
     fn huge_content_length_is_a_finding_not_a_crash() {
         let (_, err) = read_all(b"Content-Length: 18446744073709551615\r\n\r\n{}");
         assert_eq!(fatal_code(err), "framing/unexpected-eof-in-body");
+    }
+
+    #[test]
+    fn lenient_content_length_variants_report_error_and_keep_reading() {
+        for input in [
+            b"Content-Length:  2\r\n\r\n{}Content-Length: 2\r\n\r\n[]".as_slice(),
+            b"Content-Length: 2 \r\n\r\n{}Content-Length: 2\r\n\r\n[]".as_slice(),
+            b"Content-Length: +2\r\n\r\n{}Content-Length: 2\r\n\r\n[]".as_slice(),
+        ] {
+            let (frames, err) = read_all(input);
+            assert!(err.is_none());
+            assert_eq!(frames.len(), 2);
+            assert_eq!(codes(&frames[0]), vec!["framing/content-length-not-a-number"]);
+            assert!(frames[1].findings.is_empty());
+        }
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        fn range(&mut self, max: usize) -> usize {
+            (self.next() as usize) % max
+        }
+    }
+
+    #[test]
+    fn write_frame_roundtrips_with_deterministic_fuzz() {
+        let mut rng = Lcg(0x1234_5678_9abc_def0);
+        for _ in 0..50 {
+            let count = 1 + rng.range(6);
+            let mut stream = Vec::new();
+            let mut expected = Vec::new();
+            for i in 0..count {
+                let n = rng.range(1000);
+                let body = format!(r#"{{"jsonrpc":"2.0","id":{i},"params":{{"n":{n}}}}}"#);
+                crate::session::write_frame(&mut stream, body.as_bytes()).unwrap();
+                expected.push(body.into_bytes());
+            }
+            let (frames, err) = read_all(&stream);
+            assert!(err.is_none());
+            assert_eq!(frames.len(), expected.len());
+            let mut prev_offset = None;
+            for (frame, body) in frames.iter().zip(&expected) {
+                assert!(frame.findings.is_empty());
+                assert_eq!(&frame.body, body);
+                if let Some(prev) = prev_offset {
+                    assert!(frame.offset > prev);
+                }
+                prev_offset = Some(frame.offset);
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic_and_offsets_are_monotonic() {
+        let mut rng = Lcg(0xfedc_ba98_7654_3210);
+        let alphabet: &[&[u8]] = &[
+            b"Content-Length: ",
+            b"Content-Type: application/vscode-jsonrpc; charset=utf-8",
+            b"\r\n",
+            b"\n",
+            b":",
+            b"{}",
+            b"[]",
+            b"0",
+            b"2",
+            b"+2",
+            b" ",
+            b"\xff",
+        ];
+        for _ in 0..200 {
+            let mut buf = Vec::new();
+            let chunks = rng.range(24);
+            for _ in 0..chunks {
+                buf.extend_from_slice(alphabet[rng.range(alphabet.len())]);
+            }
+            let (frames, _) = read_all(&buf);
+            let mut prev_offset = None;
+            for frame in &frames {
+                if let Some(prev) = prev_offset {
+                    assert!(frame.offset >= prev);
+                }
+                prev_offset = Some(frame.offset);
+            }
+        }
     }
 }
