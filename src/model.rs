@@ -591,7 +591,9 @@ mod tests {
             "{issues:?}"
         );
         assert!(
-            !issues.iter().any(|i| i.code == "types/no-alternative-matches"),
+            !issues
+                .iter()
+                .any(|i| i.code == "types/no-alternative-matches"),
             "{issues:?}"
         );
 

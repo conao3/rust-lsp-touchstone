@@ -43,7 +43,8 @@ fn http_request(
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let payload = body.unwrap_or("");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
     if let Some(origin) = origin {
         req.push_str(&format!("Origin: {origin}\r\n"));
     }
@@ -142,7 +143,10 @@ fn client_mode_executes_session_lifecycle() {
         r#"mutation { startServer(input: { command: ["cat"], autoRespond: false }) { id state } }"#,
     );
     assert_eq!(status, 200);
-    assert_eq!(started["data"]["startServer"]["state"], "RUNNING", "{started}");
+    assert_eq!(
+        started["data"]["startServer"]["state"], "RUNNING",
+        "{started}"
+    );
 
     let (status, req) = post_gql(
         &host_port,
@@ -151,7 +155,10 @@ fn client_mode_executes_session_lifecycle() {
         r#"mutation { sendRequest(method: "initialize", params: "{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}") { seq } }"#,
     );
     assert_eq!(status, 200);
-    assert!(req["data"]["sendRequest"]["seq"].as_u64().is_some(), "{req}");
+    assert!(
+        req["data"]["sendRequest"]["seq"].as_u64().is_some(),
+        "{req}"
+    );
 
     let (status, notif) = post_gql(
         &host_port,
@@ -160,7 +167,10 @@ fn client_mode_executes_session_lifecycle() {
         r#"mutation { sendNotification(method: "initialized", params: "{}") { seq } }"#,
     );
     assert_eq!(status, 200);
-    assert!(notif["data"]["sendNotification"]["seq"].as_u64().is_some(), "{notif}");
+    assert!(
+        notif["data"]["sendNotification"]["seq"].as_u64().is_some(),
+        "{notif}"
+    );
 
     let (status, raw) = post_gql(
         &host_port,
@@ -178,7 +188,10 @@ fn client_mode_executes_session_lifecycle() {
         r#"mutation { openFile(path: "Cargo.toml", languageId: "toml") { seq } }"#,
     );
     assert_eq!(status, 200);
-    assert!(opened["data"]["openFile"]["seq"].as_u64().is_some(), "{opened}");
+    assert!(
+        opened["data"]["openFile"]["seq"].as_u64().is_some(),
+        "{opened}"
+    );
 
     let (status, stopped) = post_gql(
         &host_port,
@@ -187,7 +200,10 @@ fn client_mode_executes_session_lifecycle() {
         r#"mutation { stopServer { id state } }"#,
     );
     assert_eq!(status, 200);
-    assert_eq!(stopped["data"]["stopServer"]["state"], "EXITED", "{stopped}");
+    assert_eq!(
+        stopped["data"]["stopServer"]["state"], "EXITED",
+        "{stopped}"
+    );
 }
 
 #[tokio::test]
@@ -215,5 +231,8 @@ async fn subscription_stream_terminates_on_lag() {
     let result = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
         .expect("stream must terminate promptly after lagging");
-    assert!(result.is_none(), "expected stream termination, got {result:?}");
+    assert!(
+        result.is_none(),
+        "expected stream termination, got {result:?}"
+    );
 }

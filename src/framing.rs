@@ -443,7 +443,10 @@ mod tests {
             let (frames, err) = read_all(input);
             assert!(err.is_none());
             assert_eq!(frames.len(), 2);
-            assert_eq!(codes(&frames[0]), vec!["framing/content-length-not-a-number"]);
+            assert_eq!(
+                codes(&frames[0]),
+                vec!["framing/content-length-not-a-number"]
+            );
             assert!(frames[1].findings.is_empty());
         }
     }
@@ -452,7 +455,10 @@ mod tests {
 
     impl Lcg {
         fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             self.0
         }
 

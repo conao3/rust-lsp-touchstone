@@ -93,17 +93,19 @@ fn every_code_is_documented() {
         if !line.starts_with("| `") {
             continue;
         }
-        let cols: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+        let cols: Vec<&str> = line
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
         assert_eq!(cols.len(), 3, "unexpected rule row format: {line}");
         assert!(
             VALID_SEVERITIES.contains(&cols[1]),
             "invalid severity {:?} in row: {line}",
             cols[1]
         );
-        assert!(
-            !cols[2].is_empty(),
-            "empty description in row: {line}"
-        );
+        assert!(!cols[2].is_empty(), "empty description in row: {line}");
         rows += 1;
     }
     assert_eq!(

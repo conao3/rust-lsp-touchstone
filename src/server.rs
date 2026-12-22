@@ -750,20 +750,16 @@ mod tests {
                 })
                 .map(|m| serde_json::from_str(&m.body).unwrap())
                 .collect();
-            let hover_kind = responses
-                .iter()
-                .find(|r| r["id"] == 2)
-                .unwrap()["result"]["contents"]["kind"]
+            let hover_kind = responses.iter().find(|r| r["id"] == 2).unwrap()["result"]["contents"]
+                ["kind"]
                 .as_str()
                 .unwrap()
                 .to_string();
-            let resolve_kind = responses
-                .iter()
-                .find(|r| r["id"] == 3)
-                .unwrap()["result"]["documentation"]["kind"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            let resolve_kind =
+                responses.iter().find(|r| r["id"] == 3).unwrap()["result"]["documentation"]["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
             (hover_kind, resolve_kind)
         };
 

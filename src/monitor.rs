@@ -1247,9 +1247,13 @@ impl Check<'_> {
             };
             if sync_kind != 2 {
                 let message = if sync_kind == 1 {
-                    format!("contentChanges/{i} has a range, but the server asked for full text (TextDocumentSyncKind.Full)")
+                    format!(
+                        "contentChanges/{i} has a range, but the server asked for full text (TextDocumentSyncKind.Full)"
+                    )
                 } else {
-                    format!("contentChanges/{i} has a range, but the server did not negotiate incremental sync (syncKind {sync_kind})")
+                    format!(
+                        "contentChanges/{i} has a range, but the server did not negotiate incremental sync (syncKind {sync_kind})"
+                    )
                 };
                 self.error("sync/incremental-not-negotiated", message);
             }
