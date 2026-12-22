@@ -503,8 +503,19 @@ mod tests {
 
     /// Starts `sh` as a server that writes `output` and then reads its stdin until it closes.
     fn scripted_server(output: &str) -> (Arc<Session>, broadcast::Receiver<Event>) {
+        start_script(format!("printf '%s' '{output}'; cat > /dev/null"))
+    }
+
+    /// Like [`scripted_server`], but writes `output` only after the first line of a client message
+    /// arrives. The client logs a message before writing it, so `output` is always logged after it.
+    fn replying_server(output: &str) -> (Arc<Session>, broadcast::Receiver<Event>) {
+        start_script(format!(
+            "read -r _ && printf '%s' '{output}'; cat > /dev/null"
+        ))
+    }
+
+    fn start_script(script: String) -> (Arc<Session>, broadcast::Receiver<Event>) {
         let (events, receiver) = broadcast::channel(64);
-        let script = format!("printf '%s' '{output}'; cat > /dev/null");
         let session = Session::start(
             1,
             SessionOptions {
@@ -570,7 +581,7 @@ mod tests {
         );
         drop(session);
 
-        let (session, _events) = scripted_server(&frame(response));
+        let (session, _events) = replying_server(&frame(response));
         let request = session
             .send_request(
                 "initialize",
