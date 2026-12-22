@@ -1,0 +1,32 @@
+{
+  "format": "leanfran-manifest",
+  "version": 1,
+  "languages": {
+    "rust": {
+      "compiler": "8/4.35.0",
+      "require": [],
+      "inputs": "",
+      "blocks": [
+        {
+          "name": "lsp_touchstone::document::proved",
+          "source": "src/document.rs",
+          "hash": "4c2277ec326ff79f235ccbec155eae3836783b45367ebd6f1b2a89c6bf718ef5",
+          "files": [".leanfran/rust/cache/4c2277ec326ff79f235ccbec155eae3836783b45367ebd6f1b2a89c6bf718ef5.rs"]
+        },
+        {
+          "name": "lsp_touchstone::position::proved",
+          "source": "src/position.rs",
+          "hash": "f4e18f9384c5b229a723febdb014fa20023e359d52686193e0b8758f2099e0f2",
+          "files": [".leanfran/rust/cache/f4e18f9384c5b229a723febdb014fa20023e359d52686193e0b8758f2099e0f2.rs"]
+        },
+        {
+          "name": "lsp_touchstone::progress::proved",
+          "source": "src/progress.rs",
+          "hash": "09be3dc3432985d9ae93523b8adda1c720ddaedb8e7de11523dbfd5f6766b97e",
+          "files": [".leanfran/rust/cache/09be3dc3432985d9ae93523b8adda1c720ddaedb8e7de11523dbfd5f6766b97e.rs"]
+        }
+      ],
+      "files": []
+    }
+  }
+}

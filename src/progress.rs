@@ -5,7 +5,7 @@
 //! accepts only `report` and `end` (so a second `begin` is rejected), and every `begin`,
 //! `report`*, `end` sequence is accepted.
 
-lean_rust::lean! {
+leanfran::lean! {
     /// The progress token state machine, proved in Lean.
     pub mod proved;
     r#"

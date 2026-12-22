@@ -52,7 +52,7 @@ specification allows more than one reading.
 The types and capability bindings come from the specification's `metaModel.json`
 ([spec/](spec/)). lsp-touchstone embeds the file and interprets it at run time in place
 of hand-written types. Lean proves three parts correct through
-[lean-rs](https://github.com/conao3/lean-rs): the position encodings, the progress state machine
+[leanfran](https://github.com/conao3/lean-leanfran): the position encodings, the progress state machine
 and the replacement of a changed range.
 
 ## Install
@@ -205,8 +205,13 @@ $ lsp-touchstone --output table framing check-frames --input-file /dev/stdin < r
 
 ## Development
 
+After editing a `lean!` block, run `nix develop --command make sync`
+(`leanfran --lang rust sync`) and stage `.leanfran/rust/cache/` and `leanfran.manifest.json`.
+Cargo builds from the committed Rust cache without Lean. Both `make check` and `make audit`
+regenerate the local Lake workspace.
+
 CI runs `make check`. After Lake builds the proofs with `--wfail`,
-[Leankeel](https://github.com/conao3/rust-leankeel) checks `lean/LeanRustGen`
+[Leankeel](https://github.com/conao3/rust-leankeel) checks `.leanfran/rust/workspace/LeanRustGen/Embed`
 using [leankeel.toml](leankeel.toml). It rejects `sorry`, custom axioms, dependencies on
 nonstandard axioms, unsafe declarations, external declarations and `implemented_by`.
 

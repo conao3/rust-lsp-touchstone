@@ -6,8 +6,8 @@ name = "Audit"
 globs = ["Audit.+"]
 
 [[require]]
-name = "lsp_touchstone"
-path = "../lean"
+name = "leanfran-rust-workspace"
+path = "../.leanfran/rust/workspace"
 
 [[require]]
 name = "leanassay"

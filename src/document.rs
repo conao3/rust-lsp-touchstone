@@ -7,7 +7,7 @@
 
 use crate::position::{self, Encoding, Resolution};
 
-lean_rust::lean! {
+leanfran::lean! {
     /// Replacing a range of characters, proved in Lean.
     pub mod proved;
     r#"

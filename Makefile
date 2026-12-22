@@ -1,15 +1,19 @@
 .PHONY: check
-check:
+check: sync
 	nix fmt -- --ci
 	cargo clippy --all-targets -- -D warnings
-	lake -d lean build --wfail
-	leankeel --output text source check-source --config leankeel.toml --paths lean/LeanRustGen
-	git diff --exit-code -- .lean-rust lean
-	test -z "$$(git ls-files --others --exclude-standard -- .lean-rust lean)"
+	lake -d .leanfran/rust/workspace build --wfail
+	leankeel --output text source check-source --config leankeel.toml --paths .leanfran/rust/workspace/LeanRustGen/Embed
+	git diff --exit-code -- .leanfran leanfran.manifest.json
+	test -z "$$(git ls-files --others --exclude-standard -- .leanfran leanfran.manifest.json)"
 	cargo test
 
+.PHONY: sync
+sync:
+	leanfran --lang rust sync
+
 .PHONY: audit
-audit:
+audit: sync
 	lake -d audit build --wfail
 
 # Runs eglot, lsp-mode, Neovim, Helix and VS Code against the strict server and against

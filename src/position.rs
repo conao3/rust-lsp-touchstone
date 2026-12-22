@@ -8,7 +8,7 @@
 //! UTF-8 byte count, two UTF-16 code units exactly when it takes four UTF-8 bytes, and one UTF-32
 //! code unit.
 
-lean_rust::lean! {
+leanfran::lean! {
     /// The resolution of a `character` in a line, proved in Lean.
     pub mod proved;
     r#"
@@ -188,7 +188,7 @@ pub enum Resolution {
 }
 
 pub fn resolve(encoding: Encoding, line: &str, character: u32) -> Resolution {
-    let to_usize = |n: lean_rust::Nat| {
+    let to_usize = |n: leanfran::Nat| {
         usize::try_from(u64::try_from(n).expect("a count fits in u64"))
             .expect("a count fits in usize")
     };

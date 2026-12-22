@@ -29,8 +29,7 @@ proxy, a strict client and a strict server sharing one set of rules.
 - `ui/index.html`: the single-page UI, embedded into the binary. Plain JavaScript; it speaks
   GraphQL over `fetch` and `graphql-transport-ws`.
 - `src/position.rs`: resolving a `character` in a line for the UTF-8, UTF-16 and UTF-32 position
-  encodings. The resolution and its theorems are Lean in a `lean!` block; `build.rs` checks the
-  proofs with `lake build` and generates Rust into `.lean-rust/cache/`.
+  encodings. The resolution and its theorems are Lean in a `lean!` block.
 - `spec/metaModel.json`: the machine-readable specification (source commit in `spec/README.md`).
 - `docs/rules.md`: every finding code with its rule; `tests/rules.rs` keeps it in step with `src/`.
 - `docs/editors.md` and `tests/editors/`: the editor configurations and the scripts behind
@@ -60,7 +59,7 @@ proxy, a strict client and a strict server sharing one set of rules.
 - A behavior the specification forbids is an `error`. A behavior the specification allows but
   that implementations read differently is a `warning`.
 - Types, methods, directions and capability bindings come from `spec/metaModel.json`.
-- Commit `.lean-rust/cache/` and `lean/` with every change to a `lean!` block, so the crate builds
+- Commit `.leanfran/rust/cache/` and `leanfran.manifest.json` with every change to a `lean!` block, so the crate builds
   without Lean (`nix build`, CI). Rules that should be proved correct are written in `lean!`.
 - Commit messages, comments and docs are in English.
 
@@ -110,7 +109,7 @@ The progress theorems are:
 - `accepted_runs_begin_first`: every accepted nonempty sequence starts with begin.
 - `begin_reports_end`: begin, any number of reports and completion reach the ended state.
 
-`audit/` is a separate Lake package requiring `../lean` and
+`audit/` is a separate Lake package requiring `../.leanfran/rust/workspace` and
 [leanassay](https://github.com/conao3/lean-leanassay). Its three modules import each generated
 `proved` namespace separately. The audit covers all four generated functions called from
 Rust; every additional generated entry point needs useful theorems and an `#assay` line.
@@ -133,7 +132,7 @@ and transition theorems listed above; the String theorems lift those properties 
 
 ## Verification
 
-Leankeel checks `lean/LeanRustGen` against `leankeel.toml` in
+Leankeel checks `.leanfran/rust/workspace/LeanRustGen/Embed` against `leankeel.toml` in
 `make check`. Keep all six rules at `deny` for the proofs. `make audit` pins leanassay
 to `da091b2d76c449ecb2894de1e7f9650c5a2edb0f` and treats warnings as errors.
 
@@ -142,9 +141,11 @@ $ nix develop --command make check
 $ nix build
 ```
 
-`make check` runs treefmt, clippy (including regeneration), `lake -d lean build --wfail`,
+`make check` runs treefmt, clippy, `lake -d .leanfran/rust/workspace build --wfail`,
 tracked and untracked generated-file consistency checks, and
-all Rust tests. Commit `lean/`, `.lean-rust/cache/` and the audit manifest with source changes.
+all Rust tests. Both `make check` and `make audit` start with `make sync`
+(`leanfran --lang rust sync`). Stage the refreshed cache and manifest before running
+`make check`. The generated Lake workspace stays untracked.
 
 After changing a check, run `make check-editors` and update the results in `docs/editors.md`.
 
