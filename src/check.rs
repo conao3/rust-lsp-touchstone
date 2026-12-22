@@ -23,7 +23,9 @@ use crate::finding::{Finding, Severity};
 use crate::framing::INVALID_UTF8;
 use crate::jsonrpc::Kind;
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor, SessionState};
-use crate::session::{Session, SessionOptions};
+use crate::session::{
+    Session, SessionOptions, configure_child, reap_process_group, terminate_child,
+};
 
 /// The environment variable through which `server run-server` finds the record file when the
 /// client under test starts it without `--record-file`.
@@ -368,6 +370,16 @@ fn fresh_record(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)
 }
 
+struct ClientChildGuard(Option<std::process::Child>);
+
+impl Drop for ClientChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = terminate_child(&mut child);
+        }
+    }
+}
+
 /// Runs a client whose language server is `lsp-touchstone server run-server`, then scores the
 /// sessions the strict server recorded. The client's standard output goes to standard error.
 ///
@@ -378,13 +390,23 @@ pub fn check_client(command: &[String], record_file: &Path, probe: bool) -> io::
     let (program, args) = command
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the command is empty"))?;
-    let status = Command::new(program)
+    let mut cmd = Command::new(program);
+    configure_child(&mut cmd);
+    let child = cmd
         .args(args)
         .env(RECORD_FILE_ENV, &record)
         .env(PROBE_ENV, if probe { "true" } else { "false" })
         .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?))
-        .status()?;
+        .spawn()?;
+    let mut guard = ClientChildGuard(Some(child));
+    let status = {
+        let child = guard.0.as_mut().expect("child is present");
+        let status = child.wait()?;
+        reap_process_group(child);
+        status
+    };
+    guard.0 = None;
     let mut report = score_record(&record, Party::Client).map_err(|err| {
         invalid(format!(
             "{err}; the client ({}) did not start lsp-touchstone server run-server, or started it without {RECORD_FILE_ENV}",

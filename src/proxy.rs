@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 
 use crate::framing::{FrameReader, FramingError};
 use crate::monitor::{Direction, EndedBy, Monitor};
-use crate::session::{read_stderr, spawn, write_frame};
+use crate::session::{read_stderr, reap_process_group, spawn, terminate_child, write_frame};
 use crate::web::{self, AppState, UiMode};
 
 pub struct ProxyOptions {
@@ -93,11 +93,13 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
     let mut ended_by = None;
     let result = supervise(&mut child, &completions, &mut ended_by);
     let status = match &result {
-        Ok(Some(status)) => Some(*status),
+        Ok(Some(status)) => {
+            reap_process_group(&child);
+            Some(*status)
+        }
         _ => {
-            // Reap the direct child on every failure, without waiting for editor stdin.
-            let _ = child.kill();
-            child.wait().ok()
+            // Reap the child process group on every failure, without waiting for editor stdin.
+            terminate_child(&mut child).ok()
         }
     };
     monitor.mark_exited(

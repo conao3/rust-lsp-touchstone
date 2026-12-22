@@ -5,10 +5,10 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -18,33 +18,126 @@ use crate::jsonrpc::Kind;
 pub use crate::monitor::{Direction, Event, LoggedMessage, SessionInfo, SessionState};
 use crate::monitor::{EndedBy, Monitor};
 
+const KILL_GRACE: Duration = Duration::from_millis(200);
+const KILL_POLL: Duration = Duration::from_millis(10);
+
 pub struct SessionOptions {
     pub command: Vec<String>,
     pub auto_respond: bool,
 }
 
-struct Writer {
-    stdin: Option<ChildStdin>,
-    offset: u64,
-    next_request_id: i64,
+struct WriteJob {
+    body: String,
+    auto: bool,
+    reply: Option<mpsc::Sender<io::Result<LoggedMessage>>>,
 }
 
-pub struct Session {
+enum ChildState {
+    Running(Child),
+    Reaped(ExitStatus),
+}
+
+struct SessionInner {
     monitor: Arc<Monitor>,
     auto_respond: bool,
-    child: Mutex<Child>,
-    writer: Mutex<Writer>,
+    child: Mutex<ChildState>,
+    tx: Mutex<Option<mpsc::Sender<WriteJob>>>,
+    next_request_id: AtomicI64,
     /// Set when this client kills the server, so the session counts as ended by the client.
     killed: AtomicBool,
+    closed: AtomicBool,
 }
 
-/// Spawns `command` with piped stdio.
+/// Control handle for a running client session. Dropping the last handle terminates the server.
+pub struct Session {
+    inner: Arc<SessionInner>,
+}
+
+/// Configures `cmd` to run in its own process group on Unix and, on Linux, to receive `SIGKILL`
+/// if this parent process dies unexpectedly.
+pub fn configure_child(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let parent_pid = unsafe { libc::getpid() };
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent_pid {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// Sends `SIGKILL` to any remaining members of `child`'s Unix process group.
+/// Call only before or immediately as `child` is reaped so its PID cannot be reused.
+pub fn reap_process_group(child: &Child) {
+    #[cfg(unix)]
+    {
+        let pgid = child.id() as libc::pid_t;
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+/// Terminates `child` and its Unix process group (`SIGTERM`, then `SIGKILL` after a short grace
+/// period) and waits until `child` is reaped.
+pub fn terminate_child(child: &mut Child) -> io::Result<ExitStatus> {
+    if let Some(status) = child.try_wait()? {
+        reap_process_group(child);
+        return Ok(status);
+    }
+    #[cfg(unix)]
+    {
+        let pgid = child.id() as libc::pid_t;
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+        }
+        let deadline = Instant::now() + KILL_GRACE;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                reap_process_group(child);
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(KILL_POLL);
+        }
+        reap_process_group(child);
+    }
+    let _ = child.kill();
+    let status = child.wait()?;
+    reap_process_group(child);
+    Ok(status)
+}
+
+/// Spawns `command` with piped stdio in an isolated process group.
 pub fn spawn(command: &[String]) -> io::Result<Child> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the command is empty"))?;
-    Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    configure_child(&mut cmd);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -80,68 +173,36 @@ pub fn write_frame(out: &mut impl Write, body: &[u8]) -> io::Result<u64> {
     Ok((header.len() + body.len()) as u64)
 }
 
-impl Session {
-    pub fn start(
-        id: u64,
-        options: SessionOptions,
-        events: broadcast::Sender<Event>,
-        record: Option<Arc<Mutex<File>>>,
-    ) -> io::Result<Arc<Session>> {
-        let mut child = spawn(&options.command)?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let monitor = Arc::new(Monitor::new(
-            id,
-            options.command,
-            options.auto_respond,
-            events,
-            record,
-        ));
-        let session = Arc::new(Session {
-            monitor,
-            auto_respond: options.auto_respond,
-            child: Mutex::new(child),
-            writer: Mutex::new(Writer {
-                stdin,
-                offset: 0,
-                next_request_id: 1,
-            }),
-            killed: AtomicBool::new(false),
-        });
+fn broken_pipe() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the server's stdin is closed")
+}
 
-        let reader = Arc::clone(&session);
-        thread::spawn(move || {
-            reader.read_server(stdout);
-            reader.wait_for_exit();
-        });
-        let stderr_monitor = Arc::clone(&session.monitor);
-        thread::spawn(move || read_stderr(&stderr_monitor, stderr, false));
-        Ok(session)
+impl SessionInner {
+    fn close_writer(&self) {
+        *self.tx.lock().unwrap() = None;
     }
 
-    pub fn monitor(&self) -> &Arc<Monitor> {
-        &self.monitor
-    }
-
-    pub fn info(&self) -> SessionInfo {
-        self.monitor.info()
-    }
-
-    pub fn messages(&self, after_seq: Option<u64>) -> Vec<LoggedMessage> {
-        self.monitor.messages(after_seq)
-    }
-
-    /// Kills the server and waits for it, so that the session is exited when this returns.
-    pub fn kill(&self) -> io::Result<()> {
+    fn kill(&self) -> io::Result<()> {
         let status = {
-            let mut child = self.child.lock().unwrap();
-            match child.try_wait()? {
-                Some(status) => status,
-                None => {
-                    self.killed.store(true, Ordering::SeqCst);
-                    child.kill()?;
-                    child.wait()?
+            let mut guard = self.child.lock().unwrap();
+            match &mut *guard {
+                ChildState::Reaped(status) => *status,
+                ChildState::Running(child) => {
+                    let status = match child.try_wait()? {
+                        Some(status) => {
+                            self.close_writer();
+                            reap_process_group(child);
+                            status
+                        }
+                        None => {
+                            self.killed.store(true, Ordering::SeqCst);
+                            self.closed.store(true, Ordering::SeqCst);
+                            self.close_writer();
+                            terminate_child(child)?
+                        }
+                    };
+                    *guard = ChildState::Reaped(status);
+                    status
                 }
             }
         };
@@ -150,7 +211,8 @@ impl Session {
     }
 
     fn exited(&self, status: ExitStatus) {
-        self.writer.lock().unwrap().stdin = None;
+        self.closed.store(true, Ordering::SeqCst);
+        self.close_writer();
         let ended_by = if self.killed.load(Ordering::SeqCst) {
             EndedBy::Client
         } else {
@@ -159,76 +221,60 @@ impl Session {
         self.monitor.mark_exited(status.code(), ended_by);
     }
 
-    pub fn send_request(&self, method: &str, params: Option<Value>) -> io::Result<LoggedMessage> {
-        let mut writer = self.writer.lock().unwrap();
-        let id = writer.next_request_id;
-        writer.next_request_id += 1;
-        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
-        if let Some(params) = params {
-            message["params"] = params;
-        }
-        self.send_locked(&mut writer, message.to_string(), false)
+    fn send(&self, body: String, auto: bool) -> io::Result<LoggedMessage> {
+        let sender = self.tx.lock().unwrap().clone().ok_or_else(broken_pipe)?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        sender
+            .send(WriteJob {
+                body,
+                auto,
+                reply: Some(reply_tx),
+            })
+            .map_err(|_| broken_pipe())?;
+        reply_rx.recv().map_err(|_| broken_pipe())?
     }
 
-    pub fn send_notification(
-        &self,
-        method: &str,
-        params: Option<Value>,
-    ) -> io::Result<LoggedMessage> {
-        let mut message = json!({"jsonrpc": "2.0", "method": method});
-        if let Some(params) = params {
-            message["params"] = params;
-        }
-        let mut writer = self.writer.lock().unwrap();
-        self.send_locked(&mut writer, message.to_string(), false)
+    fn enqueue_auto(&self, body: String) {
+        let Some(sender) = self.tx.lock().unwrap().clone() else {
+            return;
+        };
+        let _ = sender.send(WriteJob {
+            body,
+            auto: true,
+            reply: None,
+        });
     }
 
-    /// Sends `body` as the content of one frame, unchanged, even when it is not valid JSON-RPC.
-    pub fn send_raw(&self, body: String) -> io::Result<LoggedMessage> {
-        let mut writer = self.writer.lock().unwrap();
-        self.send_locked(&mut writer, body, false)
-    }
-
-    pub fn open_file(&self, path: &Path, language_id: &str) -> io::Result<LoggedMessage> {
-        let path = std::fs::canonicalize(path)?;
-        let text = std::fs::read_to_string(&path)?;
-        let uri = url::Url::from_file_path(&path)
-            .map_err(|()| io::Error::new(io::ErrorKind::InvalidInput, "not an absolute path"))?;
-        self.send_notification(
-            "textDocument/didOpen",
-            Some(json!({
-                "textDocument": {
-                    "uri": uri.as_str(),
-                    "languageId": language_id,
-                    "version": 1,
-                    "text": text,
+    fn writer_loop(&self, mut stdin: Option<ChildStdin>, rx: mpsc::Receiver<WriteJob>) {
+        let mut offset = 0u64;
+        while let Ok(job) = rx.recv() {
+            let result = if self.closed.load(Ordering::SeqCst) {
+                stdin = None;
+                Err(broken_pipe())
+            } else if let Some(out) = stdin.as_mut() {
+                let bytes = job.body.clone().into_bytes();
+                let logged = self.monitor.observe(
+                    Direction::ClientToServer,
+                    job.body,
+                    offset,
+                    Vec::new(),
+                    job.auto,
+                );
+                match write_frame(out, &bytes) {
+                    Ok(written) => {
+                        offset += written;
+                        Ok(logged)
+                    }
+                    Err(err) => {
+                        stdin = None;
+                        Err(err)
+                    }
                 }
-            })),
-        )
-    }
-
-    fn send_locked(
-        &self,
-        writer: &mut Writer,
-        body: String,
-        auto: bool,
-    ) -> io::Result<LoggedMessage> {
-        let stdin = writer.stdin.as_mut().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "the server's stdin is closed")
-        })?;
-        let offset = writer.offset;
-        let bytes = body.clone().into_bytes();
-        let logged =
-            self.monitor
-                .observe(Direction::ClientToServer, body, offset, Vec::new(), auto);
-        match write_frame(stdin, &bytes) {
-            Ok(written) => {
-                writer.offset += written;
-                Ok(logged)
-            }
-            Err(err) => {
-                writer.stdin = None;
-                Err(err)
+            } else {
+                Err(broken_pipe())
+            };
+            if let Some(reply) = job.reply {
+                let _ = reply.send(result);
             }
         }
     }
@@ -268,8 +314,22 @@ impl Session {
 
     fn wait_for_exit(&self) {
         loop {
-            let status = self.child.lock().unwrap().try_wait();
-            match status {
+            let outcome = {
+                let mut guard = self.child.lock().unwrap();
+                match &mut *guard {
+                    ChildState::Reaped(status) => Ok(Some(*status)),
+                    ChildState::Running(child) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            reap_process_group(child);
+                            *guard = ChildState::Reaped(status);
+                            Ok(Some(status))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(err) => Err(err),
+                    },
+                }
+            };
+            match outcome {
                 Ok(Some(status)) => {
                     self.exited(status);
                     return;
@@ -314,23 +374,128 @@ impl Session {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
         };
-        let mut writer = self.writer.lock().unwrap();
-        let _ = self.send_locked(&mut writer, response.to_string(), true);
+        self.enqueue_auto(response.to_string());
+    }
+}
+
+impl Session {
+    pub fn start(
+        id: u64,
+        options: SessionOptions,
+        events: broadcast::Sender<Event>,
+        record: Option<Arc<Mutex<File>>>,
+    ) -> io::Result<Arc<Session>> {
+        let mut child = spawn(&options.command)?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let monitor = Arc::new(Monitor::new(
+            id,
+            options.command,
+            options.auto_respond,
+            events,
+            record,
+        ));
+        let (tx, rx) = mpsc::channel();
+        let inner = Arc::new(SessionInner {
+            monitor,
+            auto_respond: options.auto_respond,
+            child: Mutex::new(ChildState::Running(child)),
+            tx: Mutex::new(Some(tx)),
+            next_request_id: AtomicI64::new(1),
+            killed: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+        });
+
+        let writer = Arc::clone(&inner);
+        thread::spawn(move || writer.writer_loop(stdin, rx));
+
+        let reader = Arc::clone(&inner);
+        thread::spawn(move || {
+            reader.read_server(stdout);
+            reader.wait_for_exit();
+        });
+
+        let stderr_monitor = Arc::clone(&inner.monitor);
+        thread::spawn(move || read_stderr(&stderr_monitor, stderr, false));
+
+        Ok(Arc::new(Session { inner }))
+    }
+
+    pub fn monitor(&self) -> &Arc<Monitor> {
+        &self.inner.monitor
+    }
+
+    pub fn info(&self) -> SessionInfo {
+        self.inner.monitor.info()
+    }
+
+    pub fn messages(&self, after_seq: Option<u64>) -> Vec<LoggedMessage> {
+        self.inner.monitor.messages(after_seq)
+    }
+
+    /// Kills the server and waits for it, so that the session is exited when this returns.
+    pub fn kill(&self) -> io::Result<()> {
+        self.inner.kill()
+    }
+
+    pub fn send_request(&self, method: &str, params: Option<Value>) -> io::Result<LoggedMessage> {
+        let id = self.inner.next_request_id.fetch_add(1, Ordering::SeqCst);
+        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
+        if let Some(params) = params {
+            message["params"] = params;
+        }
+        self.inner.send(message.to_string(), false)
+    }
+
+    pub fn send_notification(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> io::Result<LoggedMessage> {
+        let mut message = json!({"jsonrpc": "2.0", "method": method});
+        if let Some(params) = params {
+            message["params"] = params;
+        }
+        self.inner.send(message.to_string(), false)
+    }
+
+    /// Sends `body` as the content of one frame, unchanged, even when it is not valid JSON-RPC.
+    pub fn send_raw(&self, body: String) -> io::Result<LoggedMessage> {
+        self.inner.send(body, false)
+    }
+
+    pub fn open_file(&self, path: &Path, language_id: &str) -> io::Result<LoggedMessage> {
+        let path = std::fs::canonicalize(path)?;
+        let text = std::fs::read_to_string(&path)?;
+        let uri = url::Url::from_file_path(&path)
+            .map_err(|()| io::Error::new(io::ErrorKind::InvalidInput, "not an absolute path"))?;
+        self.send_notification(
+            "textDocument/didOpen",
+            Some(json!({
+                "textDocument": {
+                    "uri": uri.as_str(),
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": text,
+                }
+            })),
+        )
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.inner.kill();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
     fn frame(body: &str) -> String {
         format!("Content-Length: {}\r\n\r\n{body}", body.len())
@@ -429,5 +594,110 @@ mod tests {
         assert!(exit.findings.is_empty());
         session.kill().unwrap();
         assert_eq!(session.info().state, SessionState::Exited);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_reaps_child_and_grandchild_processes() {
+        let pid_file = std::env::temp_dir().join(format!(
+            "lsp-touchstone-session-pgid-{}-{}",
+            std::process::id(),
+            NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&pid_file);
+        let script = format!(
+            "sleep 1000 & printf '%s\\n' \"$!\" > '{}'; wait",
+            pid_file.display()
+        );
+        let (events, _rx) = broadcast::channel(16);
+        let session = Session::start(
+            1,
+            SessionOptions {
+                command: vec!["sh".to_string(), "-c".to_string(), script],
+                auto_respond: false,
+            },
+            events,
+            None,
+        )
+        .unwrap();
+
+        let mut grandchild_pid: Option<libc::pid_t> = None;
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+            {
+                grandchild_pid = Some(pid);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_file(&pid_file);
+        let grandchild = grandchild_pid.expect("grandchild pid was recorded");
+        assert_eq!(unsafe { libc::kill(grandchild, 0) }, 0);
+
+        session.kill().unwrap();
+        assert_eq!(session.info().state, SessionState::Exited);
+
+        let mut gone = false;
+        for _ in 0..100 {
+            if unsafe { libc::kill(grandchild, 0) } != 0 {
+                gone = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gone, "grandchild process {grandchild} survived kill()");
+    }
+
+    #[test]
+    fn large_send_does_not_deadlock_with_server_requests_or_kill() {
+        let script = r#"
+            i=0
+            while [ "$i" -lt 250 ]; do
+                body=$(printf '{"jsonrpc":"2.0","id":%d,"method":"workspace/configuration","params":{"items":[{},{}]}}' "$i")
+                printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body"
+                i=$((i + 1))
+            done
+            sleep 60
+        "#;
+        let (events, _rx) = broadcast::channel(1024);
+        let session = Session::start(
+            1,
+            SessionOptions {
+                command: vec!["sh".to_string(), "-c".to_string(), script.to_string()],
+                auto_respond: true,
+            },
+            events,
+            None,
+        )
+        .unwrap();
+
+        let sender_session = Arc::clone(&session);
+        let sender = thread::spawn(move || sender_session.send_raw("x".repeat(1024 * 1024)));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let received = session
+                .messages(None)
+                .iter()
+                .filter(|m| m.direction == Direction::ServerToClient)
+                .count();
+            if received >= 250 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for server requests while writer was blocked (got {received})"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let kill_started = Instant::now();
+        session.kill().unwrap();
+        assert!(
+            kill_started.elapsed() < Duration::from_secs(3),
+            "kill() took too long while send_raw was blocked"
+        );
+        let _ = sender.join().expect("send_raw thread finished");
     }
 }

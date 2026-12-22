@@ -44,6 +44,7 @@ pub enum UiMode {
 pub struct AppState {
     mode: UiMode,
     observed: Option<Arc<Monitor>>,
+    lifecycle: tokio::sync::Mutex<()>,
     session: Mutex<Option<Arc<Session>>>,
     next_session_id: Mutex<u64>,
     events: broadcast::Sender<Event>,
@@ -57,6 +58,7 @@ impl AppState {
         Ok(AppState {
             mode: UiMode::Client,
             observed: None,
+            lifecycle: tokio::sync::Mutex::new(()),
             session: Mutex::new(None),
             next_session_id: Mutex::new(1),
             events,
@@ -74,12 +76,21 @@ impl AppState {
         Ok(AppState {
             mode,
             observed: Some(monitor),
+            lifecycle: tokio::sync::Mutex::new(()),
             session: Mutex::new(None),
             next_session_id: Mutex::new(1),
             events,
             record: None,
             working_directory: std::env::current_dir()?,
         })
+    }
+
+    /// Stops any running server session and records its exit.
+    pub fn shutdown(&self) {
+        let old = self.session.lock().unwrap().take();
+        if let Some(session) = old {
+            let _ = session.kill();
+        }
     }
 
     fn current(&self) -> Option<Arc<Session>> {
@@ -317,6 +328,16 @@ fn parse_params(params: Option<String>) -> Result<Option<Value>> {
     }
 }
 
+async fn run_blocking<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|err| Error::new(format!("blocking task failed: {err}")))?
+}
+
 pub struct MutationRoot;
 
 #[Object]
@@ -329,34 +350,46 @@ impl MutationRoot {
     ) -> Result<SessionInfo> {
         let state = ctx.data::<Arc<AppState>>()?;
         state.client_mode()?;
-        if let Some(old) = state.current() {
-            old.kill()?;
-        }
-        let id = {
-            let mut next = state.next_session_id.lock().unwrap();
-            let id = *next;
-            *next += 1;
-            id
-        };
-        let session = Session::start(
-            id,
-            SessionOptions {
-                command: input.command,
-                auto_respond: input.auto_respond,
-            },
-            state.events.clone(),
-            state.record.clone(),
-        )?;
-        let info = session.info();
-        *state.session.lock().unwrap() = Some(session);
-        Ok(info.into())
+        let _guard = state.lifecycle.lock().await;
+        let worker_state = Arc::clone(state);
+        run_blocking(move || {
+            let old = worker_state.session.lock().unwrap().take();
+            if let Some(old) = old {
+                old.kill()?;
+            }
+            let id = {
+                let mut next = worker_state.next_session_id.lock().unwrap();
+                let id = *next;
+                *next += 1;
+                id
+            };
+            let session = Session::start(
+                id,
+                SessionOptions {
+                    command: input.command,
+                    auto_respond: input.auto_respond,
+                },
+                worker_state.events.clone(),
+                worker_state.record.clone(),
+            )?;
+            let info = session.info();
+            *worker_state.session.lock().unwrap() = Some(session);
+            Ok(info.into())
+        })
+        .await
     }
 
     /// Kills the language server process.
     async fn stop_server(&self, ctx: &Context<'_>) -> Result<SessionInfo> {
-        let session = ctx.data::<Arc<AppState>>()?.running()?;
-        session.kill()?;
-        Ok(session.info().into())
+        let state = Arc::clone(ctx.data::<Arc<AppState>>()?);
+        state.client_mode()?;
+        let _guard = state.lifecycle.lock().await;
+        let session = state.running()?;
+        run_blocking(move || {
+            session.kill()?;
+            Ok(session.info().into())
+        })
+        .await
     }
 
     /// Sends a request with the next id. `params` is JSON text.
@@ -367,7 +400,8 @@ impl MutationRoot {
         params: Option<String>,
     ) -> Result<Message> {
         let session = ctx.data::<Arc<AppState>>()?.running()?;
-        Ok((&session.send_request(&method, parse_params(params)?)?).into())
+        let params = parse_params(params)?;
+        run_blocking(move || Ok((&session.send_request(&method, params)?).into())).await
     }
 
     /// Sends a notification. `params` is JSON text.
@@ -378,13 +412,14 @@ impl MutationRoot {
         params: Option<String>,
     ) -> Result<Message> {
         let session = ctx.data::<Arc<AppState>>()?.running()?;
-        Ok((&session.send_notification(&method, parse_params(params)?)?).into())
+        let params = parse_params(params)?;
+        run_blocking(move || Ok((&session.send_notification(&method, params)?).into())).await
     }
 
     /// Sends `body` as the content of one frame without changing or validating it.
     async fn send_raw(&self, ctx: &Context<'_>, body: String) -> Result<Message> {
         let session = ctx.data::<Arc<AppState>>()?.running()?;
-        Ok((&session.send_raw(body)?).into())
+        run_blocking(move || Ok((&session.send_raw(body)?).into())).await
     }
 
     /// Sends `textDocument/didOpen` with the contents of a file. `path` is relative to the
@@ -398,7 +433,7 @@ impl MutationRoot {
         let state = ctx.data::<Arc<AppState>>()?;
         let session = state.running()?;
         let path = state.working_directory.join(path);
-        Ok((&session.open_file(&path, &language_id)?).into())
+        run_blocking(move || Ok((&session.open_file(&path, &language_id)?).into())).await
     }
 }
 
@@ -526,5 +561,82 @@ mod tests {
             &headers("127.0.0.1:4000", Some("https://example.com"))
         ));
         assert!(!host_allowed(&allowed, &headers("evil.example:4000", None)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_start_server_leaves_only_one_live_child() {
+        let state = Arc::new(AppState::new(None).unwrap());
+        let api = schema(Arc::clone(&state));
+        let pid_files: Vec<PathBuf> = (0..6)
+            .map(|i| {
+                let p = std::env::temp_dir().join(format!(
+                    "lsp-touchstone-web-start-{i}-{}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_file(&p);
+                p
+            })
+            .collect();
+
+        let futures: Vec<_> = pid_files
+            .iter()
+            .map(|pid_file| {
+                let api = api.clone();
+                let query = format!(
+                    r#"mutation {{
+                        startServer(input: {{
+                            command: ["sh", "-c", "printf '%s\\n' \"$$\" > '{}'; exec sleep 1000"],
+                            autoRespond: false
+                        }}) {{ id state }}
+                    }}"#,
+                    pid_file.display()
+                );
+                async move { api.execute(query).await }
+            })
+            .collect();
+
+        let responses = futures_util::future::join_all(futures).await;
+        for response in &responses {
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+        }
+
+        let mut recorded_pids = Vec::new();
+        for _ in 0..200 {
+            recorded_pids.clear();
+            for path in &pid_files {
+                if let Ok(text) = std::fs::read_to_string(path)
+                    && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+                {
+                    recorded_pids.push(pid);
+                }
+            }
+            if recorded_pids
+                .iter()
+                .any(|&pid| unsafe { libc::kill(pid, 0) } == 0)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for path in &pid_files {
+            let _ = std::fs::remove_file(path);
+        }
+
+        let live: Vec<libc::pid_t> = recorded_pids
+            .iter()
+            .copied()
+            .filter(|&pid| unsafe { libc::kill(pid, 0) } == 0)
+            .collect();
+        assert_eq!(live.len(), 1, "expected 1 live child, got {live:?}");
+
+        state.shutdown();
+        for pid in recorded_pids {
+            assert_ne!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "pid {pid} survived shutdown"
+            );
+        }
     }
 }

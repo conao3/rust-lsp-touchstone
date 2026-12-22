@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::future::IntoFuture;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -527,6 +528,27 @@ struct WebUiStarted {
     url: String,
 }
 
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
 fn start_web_ui(port: u16, record_file: Option<&Path>) -> io::Result<ExitCode> {
     let record = open_record(record_file)?;
     let state = Arc::new(web::AppState::new(record)?);
@@ -538,7 +560,25 @@ fn start_web_ui(port: u16, record_file: Option<&Path>) -> io::Result<ExitCode> {
             url: format!("http://127.0.0.1:{}/", addr.port()),
         };
         println!("{}", serde_json::to_string(&started)?);
-        axum::serve(listener, web::router(web::schema(state), addr)).await?;
+        let shutdown_state = Arc::clone(&state);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let serve = axum::serve(listener, web::router(web::schema(Arc::clone(&state)), addr))
+            .with_graceful_shutdown(async move {
+                shutdown_signal().await;
+                let _ = tokio::task::spawn_blocking(move || shutdown_state.shutdown()).await;
+                let _ = done_tx.send(());
+            })
+            .into_future();
+        tokio::pin!(serve);
+        tokio::select! {
+            result = &mut serve => {
+                state.shutdown();
+                result?;
+            }
+            _ = done_rx => {
+                let _ = tokio::time::timeout(Duration::from_secs(1), &mut serve).await;
+            }
+        }
         Ok(ExitCode::SUCCESS)
     })
 }
