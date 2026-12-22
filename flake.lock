@@ -436,17 +436,16 @@
         "treefmt-nix": "treefmt-nix_3"
       },
       "locked": {
-        "lastModified": 1797458737,
-        "narHash": "sha256-iBckHiuX3j503APyCKtJuEFfJU+ARFJX/4p207XI76A=",
+        "lastModified": 1797846889,
+        "narHash": "sha256-GT6xE1K+unSgC3jk8+OH13shGKkb6WIKfXAtuPNX/og=",
         "owner": "conao3",
         "repo": "rust-leankeel",
-        "rev": "a5815bf6a1432902444e14514e26b9421ea0a1f0",
+        "rev": "fff7e6c3e0aa7feed22f04e9b7c0a3fdb59dd8e2",
         "type": "github"
       },
       "original": {
         "owner": "conao3",
         "repo": "rust-leankeel",
-        "rev": "a5815bf6a1432902444e14514e26b9421ea0a1f0",
         "type": "github"
       }
     },
