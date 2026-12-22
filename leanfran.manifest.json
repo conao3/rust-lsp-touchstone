@@ -16,8 +16,8 @@
         {
           "name": "lsp_touchstone::position::proved",
           "source": "src/position.rs",
-          "hash": "f4e18f9384c5b229a723febdb014fa20023e359d52686193e0b8758f2099e0f2",
-          "files": [".leanfran/rust/cache/f4e18f9384c5b229a723febdb014fa20023e359d52686193e0b8758f2099e0f2.rs"]
+          "hash": "addd656952f7f87713106ec016240a9e84694aac5f06b7269fcfb5de3d875f7f",
+          "files": [".leanfran/rust/cache/addd656952f7f87713106ec016240a9e84694aac5f06b7269fcfb5de3d875f7f.rs"]
         },
         {
           "name": "lsp_touchstone::progress::proved",

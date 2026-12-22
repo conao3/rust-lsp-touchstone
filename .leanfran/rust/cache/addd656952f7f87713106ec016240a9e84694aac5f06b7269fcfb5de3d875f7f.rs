@@ -17,12 +17,14 @@ use rt::Obj;
 pub(crate) unsafe fn l_proved_offset(mut x_1: u8, mut x_2: Obj, mut x_3: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
     __frame.own(x_2, 1);
+    __frame.own(x_3, 1);
     let mut x_4: Obj = rt::lean_box(0);
     let mut x_5: Obj = rt::lean_box(0);
     __frame.transfer(x_2);
     x_4 = rt::lean_string_data(x_2);
     __frame.own(x_4, 1);
     rt::check_pending_panic();
+    __frame.transfer(x_3);
     x_5 = l_proved_offsetList(x_1, x_4, x_3);
     __frame.own(x_5, 1);
     rt::check_pending_panic();
@@ -44,7 +46,39 @@ pub(crate) unsafe fn l_proved_offset(mut x_1: u8, mut x_2: Obj, mut x_3: Obj) ->
 )]
 pub(crate) unsafe fn l_proved_offsetList(mut x_1: u8, mut x_2: Obj, mut x_3: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_3, 1);
     let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    x_4 = rt::lean_unsigned_to_nat(0u32);
+    __frame.own(x_4, 1);
+    __frame.transfer(x_3);
+    __frame.transfer(x_4);
+    x_5 = l___private_LeanRustGen_Embed_lsp__touchstone_h3bb0016c750440d9_proved_0__proved_offsetListAux(x_1, x_2, x_3, x_4);
+    __frame.own(x_5, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_5);
+    return x_5;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l___private_LeanRustGen_Embed_lsp__touchstone_h3bb0016c750440d9_proved_0__proved_offsetListAux(
+    mut x_1: u8,
+    mut x_2: Obj,
+    mut x_3: Obj,
+    mut x_4: Obj,
+) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_3, 1);
+    __frame.own(x_4, 1);
     let mut x_5: Obj = rt::lean_box(0);
     let mut x_6: Obj = rt::lean_box(0);
     let mut x_7: Obj = rt::lean_box(0);
@@ -55,54 +89,69 @@ pub(crate) unsafe fn l_proved_offsetList(mut x_1: u8, mut x_2: Obj, mut x_3: Obj
     let mut x_12: Obj = rt::lean_box(0);
     let mut x_13: Obj = rt::lean_box(0);
     let mut x_14: Obj = rt::lean_box(0);
-    match rt::lean_obj_tag(x_2) {
-        0 => {
-            x_4 = rt::lean_unsigned_to_nat(0u32);
-            __frame.own(x_4, 1);
-            __frame.transfer(x_4);
-            return x_4;
-        }
-        1 => {
-            x_5 = rt::lean_ctor_get(x_2, 0);
-            x_6 = rt::lean_ctor_get(x_2, 1);
-            x_7 = rt::lean_unsigned_to_nat(0u32);
-            __frame.own(x_7, 1);
-            x_8 = rt::lean_nat_dec_eq(x_3, x_7);
-            rt::check_pending_panic();
-            match x_8 as u32 {
-                1 => {
-                    __frame.transfer(x_7);
-                    return x_7;
-                }
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => match rt::lean_obj_tag(x_2) {
                 0 => {
-                    x_9 = rt::lean_unsigned_to_nat(1u32);
-                    __frame.own(x_9, 1);
-                    x_10 = rt::lean_nat_sub(x_3, x_9);
-                    __frame.own(x_10, 1);
+                    __frame.transfer(x_3);
+                    rt::lean_dec(x_3);
+                    __frame.transfer(x_4);
+                    return x_4;
+                }
+                1 => {
+                    x_5 = rt::lean_ctor_get(x_2, 0);
+                    x_6 = rt::lean_ctor_get(x_2, 1);
+                    x_7 = rt::lean_unsigned_to_nat(0u32);
+                    __frame.own(x_7, 1);
+                    x_8 = rt::lean_nat_dec_eq(x_3, x_7);
                     rt::check_pending_panic();
-                    x_11 = rt::lean_unbox_uint32(x_5);
-                    x_12 = l_proved_unitWidth(x_1, x_11);
-                    __frame.own(x_12, 1);
-                    rt::check_pending_panic();
-                    x_13 = l_proved_offsetList(x_1, x_6, x_10);
-                    __frame.own(x_13, 1);
-                    rt::check_pending_panic();
-                    __frame.transfer(x_10);
-                    rt::lean_dec(x_10);
-                    x_14 = rt::lean_nat_add(x_12, x_13);
-                    __frame.own(x_14, 1);
-                    rt::check_pending_panic();
-                    __frame.transfer(x_13);
-                    rt::lean_dec(x_13);
-                    __frame.transfer(x_12);
-                    rt::lean_dec(x_12);
-                    __frame.transfer(x_14);
-                    return x_14;
+                    match x_8 as u32 {
+                        1 => {
+                            __frame.transfer(x_3);
+                            rt::lean_dec(x_3);
+                            __frame.transfer(x_4);
+                            return x_4;
+                        }
+                        0 => {
+                            x_9 = rt::lean_unsigned_to_nat(1u32);
+                            __frame.own(x_9, 1);
+                            x_10 = rt::lean_nat_sub(x_3, x_9);
+                            __frame.own(x_10, 1);
+                            rt::check_pending_panic();
+                            __frame.transfer(x_3);
+                            rt::lean_dec(x_3);
+                            x_11 = rt::lean_unbox_uint32(x_5);
+                            x_12 = l_proved_unitWidth(x_1, x_11);
+                            __frame.own(x_12, 1);
+                            rt::check_pending_panic();
+                            x_13 = rt::lean_nat_add(x_4, x_12);
+                            __frame.own(x_13, 1);
+                            rt::check_pending_panic();
+                            __frame.transfer(x_12);
+                            rt::lean_dec(x_12);
+                            __frame.transfer(x_4);
+                            rt::lean_dec(x_4);
+                            {
+                                let t_0 = x_1;
+                                let t_1 = x_6;
+                                let t_2 = x_10;
+                                let t_3 = x_13;
+                                x_1 = t_0;
+                                x_2 = t_1;
+                                x_3 = t_2;
+                                x_4 = t_3;
+                            }
+                            __blk = 0;
+                            continue 'body;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
                 }
                 _ => rt::lean_internal_panic_unreachable(),
-            }
+            },
+            _ => rt::lean_internal_panic_unreachable(),
         }
-        _ => rt::lean_internal_panic_unreachable(),
     }
 }
 
@@ -502,199 +551,180 @@ pub(crate) unsafe fn l_proved_Resolution_shift(mut x_1: Obj) -> Obj {
 )]
 pub(crate) unsafe fn l_proved_resolveList(mut x_1: u8, mut x_2: Obj, mut x_3: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_3, 1);
     let mut x_4: Obj = rt::lean_box(0);
-    let mut x_5: u8 = 0;
-    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    x_4 = rt::lean_unsigned_to_nat(0u32);
+    __frame.own(x_4, 1);
+    __frame.transfer(x_3);
+    __frame.transfer(x_4);
+    x_5 = l___private_LeanRustGen_Embed_lsp__touchstone_h3bb0016c750440d9_proved_0__proved_resolveListAux(x_1, x_2, x_3, x_4);
+    __frame.own(x_5, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_5);
+    return x_5;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l___private_LeanRustGen_Embed_lsp__touchstone_h3bb0016c750440d9_proved_0__proved_resolveListAux(
+    mut x_1: u8,
+    mut x_2: Obj,
+    mut x_3: Obj,
+    mut x_4: Obj,
+) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_3, 1);
+    __frame.own(x_4, 1);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: u8 = 0;
     let mut x_7: Obj = rt::lean_box(0);
     let mut x_8: Obj = rt::lean_box(0);
     let mut x_9: Obj = rt::lean_box(0);
     let mut x_10: Obj = rt::lean_box(0);
-    let mut x_11: u8 = 0;
-    let mut x_12: u32 = 0;
-    let mut x_13: Obj = rt::lean_box(0);
-    let mut x_14: u8 = 0;
-    let mut x_15: Obj = rt::lean_box(0);
+    let mut x_11: Obj = rt::lean_box(0);
+    let mut x_12: u8 = 0;
+    let mut x_13: u32 = 0;
+    let mut x_14: Obj = rt::lean_box(0);
+    let mut x_15: u8 = 0;
     let mut x_16: Obj = rt::lean_box(0);
     let mut x_17: Obj = rt::lean_box(0);
     let mut x_18: Obj = rt::lean_box(0);
     let mut x_19: Obj = rt::lean_box(0);
-    match rt::lean_obj_tag(x_2) {
-        0 => {
-            x_4 = rt::lean_unsigned_to_nat(0u32);
-            __frame.own(x_4, 1);
-            x_5 = rt::lean_nat_dec_eq(x_3, x_4);
-            rt::check_pending_panic();
-            match x_5 as u32 {
-                1 => {
-                    x_6 = l_proved_resolveList___closed__0();
-                    rt::check_pending_panic();
-                    __frame.transfer(x_6);
-                    return x_6;
-                }
+    let mut x_20: Obj = rt::lean_box(0);
+    let mut x_21: Obj = rt::lean_box(0);
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => match rt::lean_obj_tag(x_2) {
                 0 => {
-                    x_7 = l_proved_resolveList___closed__1();
+                    x_5 = rt::lean_unsigned_to_nat(0u32);
+                    __frame.own(x_5, 1);
+                    x_6 = rt::lean_nat_dec_eq(x_3, x_5);
                     rt::check_pending_panic();
-                    __frame.transfer(x_7);
-                    return x_7;
-                }
-                _ => rt::lean_internal_panic_unreachable(),
-            }
-        }
-        1 => {
-            x_8 = rt::lean_ctor_get(x_2, 0);
-            x_9 = rt::lean_ctor_get(x_2, 1);
-            x_10 = rt::lean_unsigned_to_nat(0u32);
-            __frame.own(x_10, 1);
-            x_11 = rt::lean_nat_dec_eq(x_3, x_10);
-            rt::check_pending_panic();
-            match x_11 as u32 {
-                0 => {
-                    x_12 = rt::lean_unbox_uint32(x_8);
-                    x_13 = l_proved_unitWidth(x_1, x_12);
-                    __frame.own(x_13, 1);
-                    rt::check_pending_panic();
-                    x_14 = rt::lean_nat_dec_lt(x_3, x_13);
-                    rt::check_pending_panic();
-                    match x_14 as u32 {
-                        0 => {
-                            x_15 = rt::lean_nat_sub(x_3, x_13);
-                            __frame.own(x_15, 1);
-                            rt::check_pending_panic();
-                            __frame.transfer(x_13);
-                            rt::lean_dec(x_13);
-                            x_16 = l_proved_resolveList(x_1, x_9, x_15);
-                            __frame.own(x_16, 1);
-                            rt::check_pending_panic();
-                            __frame.transfer(x_15);
-                            rt::lean_dec(x_15);
-                            __frame.transfer(x_16);
-                            x_17 = l_proved_Resolution_shift(x_16);
-                            __frame.own(x_17, 1);
-                            rt::check_pending_panic();
-                            __frame.transfer(x_17);
-                            return x_17;
-                        }
+                    __frame.transfer(x_3);
+                    rt::lean_dec(x_3);
+                    match x_6 as u32 {
                         1 => {
-                            __frame.transfer(x_13);
-                            rt::lean_dec(x_13);
-                            x_18 = l_proved_resolveList___closed__2();
-                            rt::check_pending_panic();
-                            __frame.transfer(x_18);
-                            return x_18;
+                            __frame.transfer(x_4);
+                            x_7 = rt::lean_alloc_ctor(
+                                0,
+                                1,
+                                0 * core::mem::size_of::<usize>() as u32 + 0,
+                            );
+                            rt::lean_ctor_set(x_7, 0, x_4);
+                            __frame.own(x_7, 1);
+                            __frame.transfer(x_7);
+                            return x_7;
+                        }
+                        0 => {
+                            __frame.transfer(x_4);
+                            x_8 = rt::lean_alloc_ctor(
+                                1,
+                                1,
+                                0 * core::mem::size_of::<usize>() as u32 + 0,
+                            );
+                            rt::lean_ctor_set(x_8, 0, x_4);
+                            __frame.own(x_8, 1);
+                            __frame.transfer(x_8);
+                            return x_8;
                         }
                         _ => rt::lean_internal_panic_unreachable(),
                     }
                 }
                 1 => {
-                    x_19 = l_proved_resolveList___closed__0();
+                    x_9 = rt::lean_ctor_get(x_2, 0);
+                    x_10 = rt::lean_ctor_get(x_2, 1);
+                    x_11 = rt::lean_unsigned_to_nat(0u32);
+                    __frame.own(x_11, 1);
+                    x_12 = rt::lean_nat_dec_eq(x_3, x_11);
                     rt::check_pending_panic();
-                    __frame.transfer(x_19);
-                    return x_19;
+                    match x_12 as u32 {
+                        0 => {
+                            x_13 = rt::lean_unbox_uint32(x_9);
+                            x_14 = l_proved_unitWidth(x_1, x_13);
+                            __frame.own(x_14, 1);
+                            rt::check_pending_panic();
+                            x_15 = rt::lean_nat_dec_lt(x_3, x_14);
+                            rt::check_pending_panic();
+                            match x_15 as u32 {
+                                0 => {
+                                    x_16 = rt::lean_nat_sub(x_3, x_14);
+                                    __frame.own(x_16, 1);
+                                    rt::check_pending_panic();
+                                    __frame.transfer(x_14);
+                                    rt::lean_dec(x_14);
+                                    __frame.transfer(x_3);
+                                    rt::lean_dec(x_3);
+                                    x_17 = rt::lean_unsigned_to_nat(1u32);
+                                    __frame.own(x_17, 1);
+                                    x_18 = rt::lean_nat_add(x_4, x_17);
+                                    __frame.own(x_18, 1);
+                                    rt::check_pending_panic();
+                                    __frame.transfer(x_4);
+                                    rt::lean_dec(x_4);
+                                    {
+                                        let t_0 = x_1;
+                                        let t_1 = x_10;
+                                        let t_2 = x_16;
+                                        let t_3 = x_18;
+                                        x_1 = t_0;
+                                        x_2 = t_1;
+                                        x_3 = t_2;
+                                        x_4 = t_3;
+                                    }
+                                    __blk = 0;
+                                    continue 'body;
+                                }
+                                1 => {
+                                    __frame.transfer(x_14);
+                                    rt::lean_dec(x_14);
+                                    __frame.transfer(x_3);
+                                    rt::lean_dec(x_3);
+                                    __frame.transfer(x_4);
+                                    x_20 = rt::lean_alloc_ctor(
+                                        2,
+                                        1,
+                                        0 * core::mem::size_of::<usize>() as u32 + 0,
+                                    );
+                                    rt::lean_ctor_set(x_20, 0, x_4);
+                                    __frame.own(x_20, 1);
+                                    __frame.transfer(x_20);
+                                    return x_20;
+                                }
+                                _ => rt::lean_internal_panic_unreachable(),
+                            }
+                        }
+                        1 => {
+                            __frame.transfer(x_3);
+                            rt::lean_dec(x_3);
+                            __frame.transfer(x_4);
+                            x_21 = rt::lean_alloc_ctor(
+                                0,
+                                1,
+                                0 * core::mem::size_of::<usize>() as u32 + 0,
+                            );
+                            rt::lean_ctor_set(x_21, 0, x_4);
+                            __frame.own(x_21, 1);
+                            __frame.transfer(x_21);
+                            return x_21;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
                 }
                 _ => rt::lean_internal_panic_unreachable(),
-            }
+            },
+            _ => rt::lean_internal_panic_unreachable(),
         }
-        _ => rt::lean_internal_panic_unreachable(),
     }
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    clippy::all
-)]
-unsafe fn l_proved_resolveList___closed__0_init() -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_1: Obj = rt::lean_box(0);
-    let mut x_2: Obj = rt::lean_box(0);
-    x_1 = rt::lean_unsigned_to_nat(0u32);
-    __frame.own(x_1, 1);
-    __frame.transfer(x_1);
-    x_2 = rt::lean_alloc_ctor(0, 1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-    rt::lean_ctor_set(x_2, 0, x_1);
-    __frame.own(x_2, 1);
-    __frame.transfer(x_2);
-    return x_2;
-}
-#[allow(dead_code, non_snake_case, clippy::all)]
-pub(crate) unsafe fn l_proved_resolveList___closed__0() -> Obj {
-    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
-    if let Some(v) = CELL.with(|c| c.get().copied()) {
-        return v;
-    }
-    let v = l_proved_resolveList___closed__0_init();
-    rt::lean_mark_persistent(v);
-    CELL.with(|c| *c.get_or_init(|| v))
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    clippy::all
-)]
-unsafe fn l_proved_resolveList___closed__1_init() -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_1: Obj = rt::lean_box(0);
-    let mut x_2: Obj = rt::lean_box(0);
-    x_1 = rt::lean_unsigned_to_nat(0u32);
-    __frame.own(x_1, 1);
-    __frame.transfer(x_1);
-    x_2 = rt::lean_alloc_ctor(1, 1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-    rt::lean_ctor_set(x_2, 0, x_1);
-    __frame.own(x_2, 1);
-    __frame.transfer(x_2);
-    return x_2;
-}
-#[allow(dead_code, non_snake_case, clippy::all)]
-pub(crate) unsafe fn l_proved_resolveList___closed__1() -> Obj {
-    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
-    if let Some(v) = CELL.with(|c| c.get().copied()) {
-        return v;
-    }
-    let v = l_proved_resolveList___closed__1_init();
-    rt::lean_mark_persistent(v);
-    CELL.with(|c| *c.get_or_init(|| v))
-}
-
-#[allow(
-    dead_code,
-    non_snake_case,
-    unused_mut,
-    unused_assignments,
-    unused_variables,
-    unreachable_code,
-    clippy::all
-)]
-unsafe fn l_proved_resolveList___closed__2_init() -> Obj {
-    let mut __frame = rt::PanicFrame::new();
-    let mut x_1: Obj = rt::lean_box(0);
-    let mut x_2: Obj = rt::lean_box(0);
-    x_1 = rt::lean_unsigned_to_nat(0u32);
-    __frame.own(x_1, 1);
-    __frame.transfer(x_1);
-    x_2 = rt::lean_alloc_ctor(2, 1, 0 * core::mem::size_of::<usize>() as u32 + 0);
-    rt::lean_ctor_set(x_2, 0, x_1);
-    __frame.own(x_2, 1);
-    __frame.transfer(x_2);
-    return x_2;
-}
-#[allow(dead_code, non_snake_case, clippy::all)]
-pub(crate) unsafe fn l_proved_resolveList___closed__2() -> Obj {
-    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
-    if let Some(v) = CELL.with(|c| c.get().copied()) {
-        return v;
-    }
-    let v = l_proved_resolveList___closed__2_init();
-    rt::lean_mark_persistent(v);
-    CELL.with(|c| *c.get_or_init(|| v))
 }
 
 #[allow(
@@ -710,12 +740,14 @@ pub(crate) unsafe fn l_proved_resolveList___closed__2() -> Obj {
 pub(crate) unsafe fn l_proved_resolve(mut x_1: u8, mut x_2: Obj, mut x_3: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
     __frame.own(x_2, 1);
+    __frame.own(x_3, 1);
     let mut x_4: Obj = rt::lean_box(0);
     let mut x_5: Obj = rt::lean_box(0);
     __frame.transfer(x_2);
     x_4 = rt::lean_string_data(x_2);
     __frame.own(x_4, 1);
     rt::check_pending_panic();
+    __frame.transfer(x_3);
     x_5 = l_proved_resolveList(x_1, x_4, x_3);
     __frame.own(x_5, 1);
     rt::check_pending_panic();
@@ -838,10 +870,9 @@ pub fn offset(e: Encoding, line: impl AsRef<str>, chars: rt::Nat) -> rt::Nat {
         let __a2: Obj = rt::ToLean::to_lean(chars);
         __frame.own(__a2, 1);
         __frame.transfer(__a1);
+        __frame.transfer(__a2);
         let __r: Obj = l_proved_offset(__a0, __a1, __a2);
         __frame.own(__r, 1);
-        __frame.transfer(__a2);
-        rt::lean_dec(__a2);
         let __v = <rt::Nat as rt::FromLean>::from_lean(__r);
         __frame.transfer(__r);
         rt::lean_dec(__r);
@@ -868,20 +899,19 @@ pub fn resolution_shift(arg0: Resolution) -> Resolution {
 
 #[doc = "Lean: `proved.offsetList : proved.Encoding → List Char → Nat → Nat` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
 #[::leanfran::exported("proved.offsetList")]
-pub fn offset_list(e: Encoding, arg1: Vec<char>, arg2: rt::Nat) -> rt::Nat {
+pub fn offset_list(e: Encoding, cs: Vec<char>, i: rt::Nat) -> rt::Nat {
     unsafe {
         let mut __frame = rt::PanicFrame::new();
         let __a0: u8 = (e) as u8;
-        let __a1: Obj = rt::list_to_lean(arg1, |v0| rt::ToLean::to_lean(v0));
+        let __a1: Obj = rt::list_to_lean(cs, |v0| rt::ToLean::to_lean(v0));
         __frame.own(__a1, 1);
-        let __a2: Obj = rt::ToLean::to_lean(arg2);
+        let __a2: Obj = rt::ToLean::to_lean(i);
         __frame.own(__a2, 1);
+        __frame.transfer(__a2);
         let __r: Obj = l_proved_offsetList(__a0, __a1, __a2);
         __frame.own(__r, 1);
         __frame.transfer(__a1);
         rt::lean_dec(__a1);
-        __frame.transfer(__a2);
-        rt::lean_dec(__a2);
         let __v = <rt::Nat as rt::FromLean>::from_lean(__r);
         __frame.transfer(__r);
         rt::lean_dec(__r);
@@ -907,20 +937,19 @@ pub fn unit_width(arg0: Encoding, arg1: char) -> rt::Nat {
 
 #[doc = "Lean: `proved.resolveList : proved.Encoding → List Char → Nat → proved.Resolution` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
 #[::leanfran::exported("proved.resolveList")]
-pub fn resolve_list(e: Encoding, arg1: Vec<char>, arg2: rt::Nat) -> Resolution {
+pub fn resolve_list(e: Encoding, cs: Vec<char>, n: rt::Nat) -> Resolution {
     unsafe {
         let mut __frame = rt::PanicFrame::new();
         let __a0: u8 = (e) as u8;
-        let __a1: Obj = rt::list_to_lean(arg1, |v0| rt::ToLean::to_lean(v0));
+        let __a1: Obj = rt::list_to_lean(cs, |v0| rt::ToLean::to_lean(v0));
         __frame.own(__a1, 1);
-        let __a2: Obj = rt::ToLean::to_lean(arg2);
+        let __a2: Obj = rt::ToLean::to_lean(n);
         __frame.own(__a2, 1);
+        __frame.transfer(__a2);
         let __r: Obj = l_proved_resolveList(__a0, __a1, __a2);
         __frame.own(__r, 1);
         __frame.transfer(__a1);
         rt::lean_dec(__a1);
-        __frame.transfer(__a2);
-        rt::lean_dec(__a2);
         let __v = <Resolution as rt::FromLean>::from_lean(__r);
         __frame.transfer(__r);
         rt::lean_dec(__r);
@@ -939,10 +968,9 @@ pub fn resolve(e: Encoding, line: impl AsRef<str>, character: rt::Nat) -> Resolu
         let __a2: Obj = rt::ToLean::to_lean(character);
         __frame.own(__a2, 1);
         __frame.transfer(__a1);
+        __frame.transfer(__a2);
         let __r: Obj = l_proved_resolve(__a0, __a1, __a2);
         __frame.own(__r, 1);
-        __frame.transfer(__a2);
-        rt::lean_dec(__a2);
         let __v = <Resolution as rt::FromLean>::from_lean(__r);
         __frame.transfer(__r);
         rt::lean_dec(__r);
@@ -973,9 +1001,8 @@ pub mod lean {
             let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(chars);
             __frame.own(__a2, 1);
             __frame.transfer(__a1);
-            let __r: Obj = l_proved_offset(__a0, __a1, __a2);
             __frame.transfer(__a2);
-            rt::lean_dec(__a2);
+            let __r: Obj = l_proved_offset(__a0, __a1, __a2);
             rt::Lean::from_owned(__r)
         }
     }
@@ -993,8 +1020,8 @@ pub mod lean {
     #[doc = "`offset_list` on handles. Lean: `proved.offsetList : proved.Encoding → List Char → Nat → Nat` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
     pub fn offset_list(
         e: impl rt::IntoLean<Encoding>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
-        arg2: impl rt::IntoLean<rt::Nat>,
+        cs: impl rt::IntoLean<rt::List<char>>,
+        i: impl rt::IntoLean<rt::Nat>,
     ) -> rt::Lean<rt::Nat> {
         unsafe {
             let mut __frame = rt::PanicFrame::new();
@@ -1004,15 +1031,14 @@ pub mod lean {
                 rt::lean_dec(o);
                 v
             };
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
+            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cs);
             __frame.own(__a1, 1);
-            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(arg2);
+            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(i);
             __frame.own(__a2, 1);
+            __frame.transfer(__a2);
             let __r: Obj = l_proved_offsetList(__a0, __a1, __a2);
             __frame.transfer(__a1);
             rt::lean_dec(__a1);
-            __frame.transfer(__a2);
-            rt::lean_dec(__a2);
             rt::Lean::from_owned(__r)
         }
     }
@@ -1042,8 +1068,8 @@ pub mod lean {
     #[doc = "`resolve_list` on handles. Lean: `proved.resolveList : proved.Encoding → List Char → Nat → proved.Resolution` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
     pub fn resolve_list(
         e: impl rt::IntoLean<Encoding>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
-        arg2: impl rt::IntoLean<rt::Nat>,
+        cs: impl rt::IntoLean<rt::List<char>>,
+        n: impl rt::IntoLean<rt::Nat>,
     ) -> rt::Lean<Resolution> {
         unsafe {
             let mut __frame = rt::PanicFrame::new();
@@ -1053,15 +1079,14 @@ pub mod lean {
                 rt::lean_dec(o);
                 v
             };
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
+            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cs);
             __frame.own(__a1, 1);
-            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(arg2);
+            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(n);
             __frame.own(__a2, 1);
+            __frame.transfer(__a2);
             let __r: Obj = l_proved_resolveList(__a0, __a1, __a2);
             __frame.transfer(__a1);
             rt::lean_dec(__a1);
-            __frame.transfer(__a2);
-            rt::lean_dec(__a2);
             rt::Lean::from_owned(__r)
         }
     }
@@ -1084,9 +1109,8 @@ pub mod lean {
             let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(character);
             __frame.own(__a2, 1);
             __frame.transfer(__a1);
-            let __r: Obj = l_proved_resolve(__a0, __a1, __a2);
             __frame.transfer(__a2);
-            rt::lean_dec(__a2);
+            let __r: Obj = l_proved_resolve(__a0, __a1, __a2);
             rt::Lean::from_owned(__r)
         }
     }
@@ -1115,9 +1139,8 @@ pub mod local {
             let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(chars);
             __frame.own(__a2, 1);
             __frame.transfer(__a1);
-            let __r: Obj = l_proved_offset(__a0, __a1, __a2);
             __frame.transfer(__a2);
-            rt::lean_dec(__a2);
+            let __r: Obj = l_proved_offset(__a0, __a1, __a2);
             rt::Local::from_owned(__r)
         }
     }
@@ -1135,8 +1158,8 @@ pub mod local {
     #[doc = "`offset_list` on handles. Lean: `proved.offsetList : proved.Encoding → List Char → Nat → Nat` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
     pub fn offset_list(
         e: impl rt::IntoLean<Encoding>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
-        arg2: impl rt::IntoLean<rt::Nat>,
+        cs: impl rt::IntoLean<rt::List<char>>,
+        i: impl rt::IntoLean<rt::Nat>,
     ) -> rt::Local<rt::Nat> {
         unsafe {
             let mut __frame = rt::PanicFrame::new();
@@ -1146,15 +1169,14 @@ pub mod local {
                 rt::lean_dec(o);
                 v
             };
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
+            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cs);
             __frame.own(__a1, 1);
-            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(arg2);
+            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(i);
             __frame.own(__a2, 1);
+            __frame.transfer(__a2);
             let __r: Obj = l_proved_offsetList(__a0, __a1, __a2);
             __frame.transfer(__a1);
             rt::lean_dec(__a1);
-            __frame.transfer(__a2);
-            rt::lean_dec(__a2);
             rt::Local::from_owned(__r)
         }
     }
@@ -1184,8 +1206,8 @@ pub mod local {
     #[doc = "`resolve_list` on handles. Lean: `proved.resolveList : proved.Encoding → List Char → Nat → proved.Resolution` (module `LeanRustGen.Embed.lsp_touchstone.h3bb0016c750440d9.proved`)."]
     pub fn resolve_list(
         e: impl rt::IntoLean<Encoding>,
-        arg1: impl rt::IntoLean<rt::List<char>>,
-        arg2: impl rt::IntoLean<rt::Nat>,
+        cs: impl rt::IntoLean<rt::List<char>>,
+        n: impl rt::IntoLean<rt::Nat>,
     ) -> rt::Local<Resolution> {
         unsafe {
             let mut __frame = rt::PanicFrame::new();
@@ -1195,15 +1217,14 @@ pub mod local {
                 rt::lean_dec(o);
                 v
             };
-            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(arg1);
+            let __a1: Obj = rt::IntoLean::<rt::List<char>>::into_obj(cs);
             __frame.own(__a1, 1);
-            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(arg2);
+            let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(n);
             __frame.own(__a2, 1);
+            __frame.transfer(__a2);
             let __r: Obj = l_proved_resolveList(__a0, __a1, __a2);
             __frame.transfer(__a1);
             rt::lean_dec(__a1);
-            __frame.transfer(__a2);
-            rt::lean_dec(__a2);
             rt::Local::from_owned(__r)
         }
     }
@@ -1226,9 +1247,8 @@ pub mod local {
             let __a2: Obj = rt::IntoLean::<rt::Nat>::into_obj(character);
             __frame.own(__a2, 1);
             __frame.transfer(__a1);
-            let __r: Obj = l_proved_resolve(__a0, __a1, __a2);
             __frame.transfer(__a2);
-            rt::lean_dec(__a2);
+            let __r: Obj = l_proved_resolve(__a0, __a1, __a2);
             rt::Local::from_owned(__r)
         }
     }

@@ -32,18 +32,71 @@ leanfran::lean! {
       | .clamped n => .clamped (n + 1)
       | .splitsChar n => .splitsChar (n + 1)
 
-    def resolveList (e : Encoding) : List Char → Nat → Resolution
-      | [], 0 => .exact 0
-      | [], _ + 1 => .clamped 0
-      | c :: cs, n =>
-        if n = 0 then .exact 0
-        else if n < unitWidth e c then .splitsChar 0
-        else (resolveList e cs (n - unitWidth e c)).shift
+    private def resolveListAux (e : Encoding) : List Char → Nat → Nat → Resolution
+      | [], 0, acc => .exact acc
+      | [], _ + 1, acc => .clamped acc
+      | c :: cs, n, acc =>
+        if n = 0 then .exact acc
+        else if n < unitWidth e c then .splitsChar acc
+        else resolveListAux e cs (n - unitWidth e c) (acc + 1)
 
-    def offsetList (e : Encoding) : List Char → Nat → Nat
-      | [], _ => 0
-      | _ :: _, 0 => 0
-      | c :: cs, i + 1 => unitWidth e c + offsetList e cs i
+    def resolveList (e : Encoding) (cs : List Char) (n : Nat) : Resolution :=
+      resolveListAux e cs n 0
+
+    private def offsetListAux (e : Encoding) : List Char → Nat → Nat → Nat
+      | [], _, acc => acc
+      | _ :: _, 0, acc => acc
+      | c :: cs, i + 1, acc => offsetListAux e cs i (acc + unitWidth e c)
+
+    def offsetList (e : Encoding) (cs : List Char) (i : Nat) : Nat :=
+      offsetListAux e cs i 0
+
+    private theorem resolveListAux_succ (e : Encoding) (cs : List Char) (n acc : Nat) :
+        resolveListAux e cs n (acc + 1) = (resolveListAux e cs n acc).shift := by
+      induction cs generalizing n acc with
+      | nil => cases n <;> rfl
+      | cons c cs ih =>
+        simp only [resolveListAux]
+        split
+        · rfl
+        · split
+          · rfl
+          · exact ih (n - unitWidth e c) (acc + 1)
+
+    private theorem resolveList_cons (e : Encoding) (c : Char) (cs : List Char) (n : Nat) :
+        resolveList e (c :: cs) n =
+          if n = 0 then .exact 0
+          else if n < unitWidth e c then .splitsChar 0
+          else (resolveList e cs (n - unitWidth e c)).shift := by
+      simp only [resolveList, resolveListAux]
+      split
+      · rfl
+      · split
+        · rfl
+        · exact resolveListAux_succ e cs (n - unitWidth e c) 0
+
+    private theorem offsetListAux_add (e : Encoding) (cs : List Char) (i acc : Nat) :
+        offsetListAux e cs i acc = acc + offsetListAux e cs i 0 := by
+      induction cs generalizing i acc with
+      | nil => simp [offsetListAux]
+      | cons c cs ih =>
+        cases i with
+        | zero => simp [offsetListAux]
+        | succ i =>
+          simp only [offsetListAux]
+          rw [ih i (acc + unitWidth e c), ih i (0 + unitWidth e c)]
+          omega
+
+    private theorem offsetList_nil (e : Encoding) (i : Nat) : offsetList e [] i = 0 := rfl
+
+    private theorem offsetList_zero (e : Encoding) (cs : List Char) : offsetList e cs 0 = 0 := by
+      cases cs <;> rfl
+
+    private theorem offsetList_cons_succ (e : Encoding) (c : Char) (cs : List Char) (i : Nat) :
+        offsetList e (c :: cs) (i + 1) = unitWidth e c + offsetList e cs i := by
+      simp only [offsetList, offsetListAux]
+      rw [offsetListAux_add]
+      simp
 
     theorem unitWidth_pos (e : Encoding) (c : Char) : 0 < unitWidth e c := by
       cases e with
@@ -55,15 +108,14 @@ leanfran::lean! {
         resolveList e cs (offsetList e cs i) = .exact i := by
       induction cs generalizing i with
       | nil =>
-        simp at h; subst h; simp [offsetList, resolveList]
+        simp at h; subst h; rfl
       | cons c cs ih =>
         cases i with
-        | zero => simp [offsetList, resolveList]
+        | zero => rfl
         | succ i =>
           have hw := unitWidth_pos e c
           simp only [List.length_cons] at h
-          rw [show offsetList e (c :: cs) (i + 1) = unitWidth e c + offsetList e cs i from rfl]
-          simp only [resolveList]
+          rw [offsetList_cons_succ, resolveList_cons]
           split
           · omega
           · split
@@ -75,12 +127,13 @@ leanfran::lean! {
       induction cs generalizing n with
       | nil =>
         cases n with
-        | zero => simp at h
-        | succ n => simp [resolveList]
+        | zero => simp [offsetList_nil] at h
+        | succ n => rfl
       | cons c cs ih =>
         have hw := unitWidth_pos e c
-        simp only [List.length_cons, offsetList] at h
-        simp only [resolveList, List.length_cons]
+        simp only [List.length_cons, offsetList_cons_succ] at h
+        rw [resolveList_cons]
+        simp only [List.length_cons]
         split
         · omega
         · split
@@ -92,21 +145,21 @@ leanfran::lean! {
         i < cs.length ∧ offsetList e cs i < n ∧ n < offsetList e cs (i + 1) := by
       induction cs generalizing n i with
       | nil =>
-        cases n <;> simp [resolveList] at h
+        cases n <;> simp [resolveList, resolveListAux] at h
       | cons c cs ih =>
         have hw := unitWidth_pos e c
-        simp only [resolveList] at h
+        rw [resolveList_cons] at h
         split at h
         · simp at h
         · split at h
-          · simp at h; subst h; simp [offsetList]; omega
+          · simp at h; subst h; simp [offsetList_zero, offsetList_cons_succ]; omega
           · cases hr : resolveList e cs (n - unitWidth e c) with
             | exact k => rw [hr] at h; simp [Resolution.shift] at h
             | clamped k => rw [hr] at h; simp [Resolution.shift] at h
             | splitsChar k =>
               rw [hr] at h; simp [Resolution.shift] at h; subst h
               have := ih (n - unitWidth e c) k hr
-              simp only [List.length_cons, offsetList]
+              simp only [List.length_cons, offsetList_cons_succ]
               omega
 
     theorem unitWidth_spec (c : Char) :
@@ -128,9 +181,8 @@ leanfran::lean! {
         have hw := unitWidth_pos e c
         cases i with
         | zero =>
-          have h0 : offsetList e cs 0 = 0 := by cases cs <;> rfl
-          simp only [offsetList, h0] at h1 h2
-          simp only [resolveList]
+          simp only [offsetList_zero, offsetList_cons_succ] at h1 h2
+          rw [resolveList_cons]
           split
           · omega
           · split
@@ -138,8 +190,8 @@ leanfran::lean! {
             · omega
         | succ i =>
           simp only [List.length_cons] at hi
-          simp only [offsetList] at h1 h2
-          simp only [resolveList]
+          simp only [offsetList_cons_succ] at h1 h2
+          rw [resolveList_cons]
           split
           · omega
           · split
@@ -240,5 +292,28 @@ mod tests {
         assert_eq!(resolve(Encoding::Utf16, "ab", 10), Resolution::Clamped(2));
         assert_eq!(resolve(Encoding::Utf16, "", 1), Resolution::Clamped(0));
         assert_eq!(resolve(Encoding::Utf16, "", 0), Resolution::Exact(0));
+    }
+
+    #[test]
+    fn long_single_line_does_not_overflow_stack() {
+        let count = 120_000usize;
+        let line = "😀".repeat(count);
+        std::thread::spawn(move || {
+            assert_eq!(offset(Encoding::Utf16, &line, count), (count * 2) as u64);
+            assert_eq!(
+                resolve(Encoding::Utf16, &line, (count * 2) as u32),
+                Resolution::Exact(count)
+            );
+            assert_eq!(
+                resolve(Encoding::Utf16, &line, (count * 2 - 1) as u32),
+                Resolution::SplitsChar(count - 1)
+            );
+            assert_eq!(
+                resolve(Encoding::Utf16, &line, (count * 2 + 5) as u32),
+                Resolution::Clamped(count)
+            );
+        })
+        .join()
+        .expect("worker thread completed without stack overflow");
     }
 }
