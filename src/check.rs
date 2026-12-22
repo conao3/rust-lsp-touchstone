@@ -150,8 +150,8 @@ fn invalid(message: String) -> io::Error {
 
 #[derive(Default)]
 struct RecordedSession {
-    /// The final line of every message, by seq.
-    messages: BTreeMap<u64, Value>,
+    /// The final line of every message (1-based line number and JSON value), by seq.
+    messages: BTreeMap<u64, (usize, Value)>,
     ended_by: Option<EndedBy>,
 }
 
@@ -159,52 +159,57 @@ fn read_record(path: &Path) -> io::Result<BTreeMap<u64, RecordedSession>> {
     let mut sessions: BTreeMap<u64, RecordedSession> = BTreeMap::new();
     let reader = BufReader::new(File::open(path)?);
     for (number, line) in reader.lines().enumerate() {
+        let line_no = number + 1;
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let value: Value = serde_json::from_str(&line)
-            .map_err(|err| invalid(format!("{}:{}: {err}", path.display(), number + 1)))?;
+            .map_err(|err| invalid(format!("{}:{line_no}: {err}", path.display())))?;
         if let Some(end) = value.get("SessionEnd") {
             let (Some(session), Some(by)) = (end["SessionId"].as_u64(), end["EndedBy"].as_str())
             else {
                 return Err(invalid(format!(
-                    "{}:{}: a SessionEnd without SessionId and EndedBy",
-                    path.display(),
-                    number + 1
+                    "{}:{line_no}: a SessionEnd without SessionId and EndedBy",
+                    path.display()
                 )));
             };
-            sessions.entry(session).or_default().ended_by = Some(if by == "server" {
-                EndedBy::Server
-            } else {
-                EndedBy::Client
-            });
+            let ended_by = match by {
+                "client" => EndedBy::Client,
+                "server" => EndedBy::Server,
+                other => {
+                    return Err(invalid(format!(
+                        "{}:{line_no}: unknown EndedBy {other:?}",
+                        path.display()
+                    )));
+                }
+            };
+            sessions.entry(session).or_default().ended_by = Some(ended_by);
             continue;
         }
         let (Some(session), Some(seq)) = (value["SessionId"].as_u64(), value["Seq"].as_u64())
         else {
             return Err(invalid(format!(
-                "{}:{}: a line without SessionId and Seq",
-                path.display(),
-                number + 1
+                "{}:{line_no}: a line without SessionId and Seq",
+                path.display()
             )));
         };
         sessions
             .entry(session)
             .or_default()
             .messages
-            .insert(seq, value);
+            .insert(seq, (line_no, value));
     }
     Ok(sessions)
 }
 
 /// The messages of one session replayed through a fresh monitor that is then ended by the side
 /// that ended it, or by the client when the record does not say.
-fn replay(id: u64, session: &RecordedSession) -> io::Result<Vec<LoggedMessage>> {
+fn replay(path: &Path, id: u64, session: &RecordedSession) -> io::Result<Vec<LoggedMessage>> {
     let messages = &session.messages;
     let (events, _) = broadcast::channel(16);
     let monitor = Monitor::new(id, Vec::new(), false, events, None);
-    for (expected, (seq, message)) in (1..).zip(messages) {
+    for (expected, (seq, (line_no, message))) in (1..).zip(messages) {
         if *seq != expected {
             return Err(invalid(format!(
                 "the record of session {id} has no message {expected}"
@@ -244,8 +249,14 @@ fn replay(id: u64, session: &RecordedSession) -> io::Result<Vec<LoggedMessage>> 
                     auto,
                 );
             }
-            _ => {
+            Some("server-stderr") => {
                 monitor.observe_stderr(body);
+            }
+            other => {
+                return Err(invalid(format!(
+                    "{}:{line_no}: unknown Direction {other:?} in session {id}",
+                    path.display()
+                )));
             }
         }
     }
@@ -263,9 +274,9 @@ pub fn score_record(path: &Path, target: Party) -> io::Result<Report> {
     let mut summaries = Vec::new();
     let counted = |f: &ReportedFinding| target == Party::Both || f.party == target;
     for (id, session) in &sessions {
-        let replayed = replay(*id, session)?;
+        let replayed = replay(path, *id, session)?;
         let start = findings.len();
-        for (message, again) in session.messages.values().zip(&replayed) {
+        for ((_, message), again) in session.messages.values().zip(&replayed) {
             let recorded: Vec<(String, String, String)> = message["Findings"]
                 .as_array()
                 .into_iter()
@@ -275,10 +286,23 @@ pub fn score_record(path: &Path, target: Party) -> io::Result<Report> {
                     (text("Code"), text("Severity"), text("Message"))
                 })
                 .collect();
+            let mut remaining_codes: BTreeMap<&str, usize> = BTreeMap::new();
+            for (code, _, _) in &recorded {
+                *remaining_codes.entry(code.as_str()).or_insert(0) += 1;
+            }
             let replay_only: Vec<(String, String, String)> = again
                 .findings
                 .iter()
-                .filter(|f| !recorded.iter().any(|(code, _, _)| code == f.code))
+                .filter(|f| {
+                    if let Some(count) = remaining_codes.get_mut(f.code)
+                        && *count > 0
+                    {
+                        *count -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                })
                 .map(|f| {
                     (
                         f.code.to_string(),
@@ -300,7 +324,10 @@ pub fn score_record(path: &Path, target: Party) -> io::Result<Report> {
                     session_id: *id,
                     seq: again.seq,
                     direction: direction.clone(),
-                    method: message["Method"].as_str().map(str::to_string),
+                    method: message["Method"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| again.method.clone()),
                     severity,
                     party: party_of(&code, &direction),
                     code,
@@ -591,6 +618,7 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
     wait_answered(&session, options.timeout);
     drive_after_initialize(&session, initialize.seq, options)?;
     session.kill()?;
+    session.monitor().check_record_ok()?;
     let mut report = score_record(&record, Party::Server)?;
     report.command = options.command.clone();
     report.command_exit_code = session.info().exit_code;
@@ -600,6 +628,20 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_record(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "lsp-touchstone-check-unit-{tag}-{}-{}.ndjson",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
 
     #[test]
     fn every_rule_is_read_from_the_document() {
@@ -614,5 +656,151 @@ mod tests {
                 .iter()
                 .any(|(code, _)| code == "capability/server-did-not-declare")
         );
+    }
+
+    #[test]
+    fn concurrent_large_record_appends_stay_valid_ndjson() {
+        let path = temp_record("concurrent-append");
+        let payload = "x".repeat(12_000);
+        let handles: Vec<_> = (1u64..=6)
+            .map(|session_id| {
+                let path = path.clone();
+                let payload = payload.clone();
+                thread::spawn(move || {
+                    let file = File::options()
+                        .create(true)
+                        .append(true)
+                        .open(&path)
+                        .unwrap();
+                    let (events, _) = broadcast::channel(64);
+                    let monitor = Monitor::new(
+                        session_id,
+                        vec![],
+                        false,
+                        events,
+                        Some(Arc::new(Mutex::new(file))),
+                    );
+                    for _ in 0..25 {
+                        monitor.observe_stderr(payload.clone());
+                    }
+                    monitor.mark_exited(Some(0), EndedBy::Client);
+                    monitor.check_record_ok().unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 6 * 26);
+        for line in lines {
+            let _: Value = serde_json::from_str(line).expect("each line is intact JSON");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn record_write_failure_is_detected() {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let (events, _) = broadcast::channel(16);
+        let monitor = Monitor::new(1, vec![], false, events, Some(Arc::new(Mutex::new(full))));
+        monitor.observe_stderr("boom".to_string());
+        assert!(monitor.check_record_ok().is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_ended_by_and_direction_with_line_numbers() {
+        let path = temp_record("invalid-fields");
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"SessionId": 1, "Seq": 1, "Direction": "client-to-server", "Body": "{}"})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"SessionEnd": {"SessionId": 1, "EndedBy": "mystery"}})
+            )
+            .unwrap();
+        }
+        let err = score_record(&path, Party::Both).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(":2:"), "{err}");
+
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"SessionId": 1, "Seq": 1, "Direction": "sideways", "Body": "{}"})
+            )
+            .unwrap();
+        }
+        let err = score_record(&path, Party::Both).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(":1:"), "{err}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn replay_preserves_multiple_findings_with_same_code_and_fills_method() {
+        let path = temp_record("multiset");
+        let lines = [
+            json!({
+                "SessionId": 1,
+                "Seq": 1,
+                "Direction": "client-to-server",
+                "Body": json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": null, "capabilities": {}}}).to_string(),
+                "Findings": [],
+            }),
+            json!({
+                "SessionId": 1,
+                "Seq": 2,
+                "Direction": "server-to-client",
+                "Body": json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {"hoverProvider": true}}}).to_string(),
+                "Findings": [],
+            }),
+            json!({
+                "SessionId": 1,
+                "Seq": 3,
+                "Direction": "client-to-server",
+                "Body": json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}).to_string(),
+                "Findings": [],
+            }),
+            json!({
+                "SessionId": 1,
+                "Seq": 4,
+                "Direction": "client-to-server",
+                "Body": json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {}}).to_string(),
+                "Findings": [
+                    {"Code": "types/missing-property", "Severity": "error", "Message": "first"}
+                ],
+            }),
+        ];
+        {
+            let mut file = File::create(&path).unwrap();
+            for line in lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+        let report = score_record(&path, Party::Client).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let missing: Vec<&ReportedFinding> = report
+            .findings
+            .iter()
+            .filter(|f| f.seq == 4 && f.code == "types/missing-property")
+            .collect();
+        assert_eq!(missing.len(), 2, "{:?}", report.findings);
+        assert_eq!(missing[0].source, "record");
+        assert_eq!(missing[1].source, "replay");
+        assert_eq!(missing[0].method.as_deref(), Some("textDocument/hover"));
+        assert_eq!(missing[1].method.as_deref(), Some("textDocument/hover"));
     }
 }

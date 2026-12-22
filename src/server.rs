@@ -66,6 +66,7 @@ pub fn run(options: ServerOptions) -> io::Result<i32> {
         .probing(options.probe_undeclared_requests)
         .serve(io::stdin())?;
     monitor.mark_exited(Some(code), EndedBy::Client);
+    monitor.check_record_ok()?;
     Ok(code)
 }
 

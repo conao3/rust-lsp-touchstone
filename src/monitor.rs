@@ -176,6 +176,7 @@ pub struct Monitor {
     state: Mutex<State>,
     events: broadcast::Sender<Event>,
     record: Option<Arc<Mutex<File>>>,
+    record_error: Mutex<Option<String>>,
 }
 
 impl Monitor {
@@ -199,9 +200,20 @@ impl Monitor {
             }),
             events,
             record,
+            record_error: Mutex::new(None),
         };
         let _ = monitor.events.send(Event::Session(monitor.info()));
         monitor
+    }
+
+    /// Returns an I/O error if writing to the NDJSON record file failed during the session.
+    pub fn check_record_ok(&self) -> std::io::Result<()> {
+        if let Some(err) = self.record_error.lock().unwrap().as_ref() {
+            return Err(std::io::Error::other(format!(
+                "failed to write record: {err}"
+            )));
+        }
+        Ok(())
     }
 
     pub fn id(&self) -> u64 {
@@ -348,17 +360,13 @@ impl Monitor {
         for message in changed {
             self.emit(&message);
         }
-        if let Some(record) = &self.record
-            && let Ok(line) = serde_json::to_string(&SessionEndLine {
-                end: SessionEnd {
-                    session_id: self.id,
-                    ended_by,
-                    exit_code,
-                },
-            })
-        {
-            let _ = writeln!(record.lock().unwrap(), "{line}");
-        }
+        self.write_record(&SessionEndLine {
+            end: SessionEnd {
+                session_id: self.id,
+                ended_by,
+                exit_code,
+            },
+        });
         let _ = self.events.send(Event::Session(self.info_from(&state)));
     }
 
@@ -486,12 +494,27 @@ impl Monitor {
     /// Writes a message to the record and to subscribers. A message whose findings grow later is
     /// written again with the same seq; the last line of a seq is the final one.
     fn emit(&self, message: &LoggedMessage) {
-        if let Some(record) = &self.record
-            && let Ok(line) = serde_json::to_string(message)
-        {
-            let _ = writeln!(record.lock().unwrap(), "{line}");
-        }
+        self.write_record(message);
         let _ = self.events.send(Event::Message(Box::new(message.clone())));
+    }
+
+    fn write_record<T: Serialize>(&self, item: &T) {
+        let Some(record) = &self.record else {
+            return;
+        };
+        let result = serde_json::to_vec(item)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+            .and_then(|mut bytes| {
+                bytes.push(b'\n');
+                record.lock().unwrap().write_all(&bytes)
+            });
+        if let Err(err) = result {
+            let mut slot = self.record_error.lock().unwrap();
+            if slot.is_none() {
+                eprintln!("lsp-touchstone: failed to write record: {err}");
+                *slot = Some(err.to_string());
+            }
+        }
     }
 }
 

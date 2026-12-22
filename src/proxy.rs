@@ -106,6 +106,7 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
         status.and_then(|s| s.code()),
         ended_by.unwrap_or(EndedBy::Server),
     );
+    monitor.check_record_ok()?;
     Ok(match result? {
         Some(status) => status.code().unwrap_or(1),
         None => EXIT_VIOLATION,
