@@ -207,6 +207,7 @@ const state = {
   messages: [],
   bySeq: new Map(),
   errorCount: 0,
+  warningCount: 0,
   selected: null,
   env: null,
   lastUri: null,
@@ -238,8 +239,16 @@ function shellSplit(text) {
   let current = "";
   let quote = null;
   let inWord = false;
+  let escaped = false;
   for (const ch of trimmed) {
-    if (quote) {
+    if (escaped) {
+      current += ch;
+      inWord = true;
+      escaped = false;
+    } else if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      inWord = true;
+    } else if (quote) {
       if (ch === quote) quote = null; else current += ch;
     } else if (ch === "'" || ch === '"') {
       quote = ch; inWord = true;
@@ -249,8 +258,19 @@ function shellSplit(text) {
       current += ch; inWord = true;
     }
   }
+  if (escaped) throw new Error("trailing backslash in command");
+  if (quote) throw new Error(`unclosed quote (${quote}) in command`);
   if (inWord) words.push(current);
   return words;
+}
+
+function shellJoin(words) {
+  return words.map((w) => {
+    if (!w || /[\s'"\\]/.test(w)) {
+      return `'${w.replaceAll("'", "'\\''")}'`;
+    }
+    return w;
+  }).join(" ");
 }
 
 function applyMode(mode) {
@@ -264,7 +284,10 @@ function applyMode(mode) {
     $("command").title = mode === "PROXY"
       ? "The language server behind the proxy; the editor drives this session"
       : "The strict server; the editor drives this session";
+    $("list-empty").textContent = "Waiting for an editor to connect and send messages.";
     document.title = `lsp-touchstone, ${mode.toLowerCase()}`;
+  } else {
+    $("list-empty").textContent = "Start a language server to see its messages.";
   }
 }
 
@@ -282,7 +305,7 @@ function renderSession() {
     badge.textContent = `exited${s.exitCode === null ? "" : ` (${s.exitCode})`}, session ${s.id}`;
     badge.className = "badge exited";
   }
-  if (s && (!$("command").value || state.mode !== "CLIENT")) $("command").value = s.command.join(" ");
+  if (s && (!$("command").value || state.mode !== "CLIENT")) $("command").value = shellJoin(s.command);
   if (state.mode && state.mode !== "CLIENT") return;
   const reason = "No language server is running";
   for (const id of ["stop", "send", "open"]) {
@@ -325,7 +348,7 @@ function arrow(m) {
 }
 
 function matches(m) {
-  if (m.direction === "SERVER_STDERR" && !$("show-stderr").checked) return false;
+  if (m.direction === "SERVER_STDERR" && m.findings.length === 0 && !$("show-stderr").checked) return false;
   if ($("only-findings").checked && m.findings.length === 0) return false;
   const q = $("filter").value.trim().toLowerCase();
   if (!q) return true;
@@ -365,16 +388,43 @@ function renderList() {
 
 function updateCounts() {
   const errors = state.errorCount;
-  $("counts").textContent = `${state.messages.length} message${state.messages.length === 1 ? "" : "s"}, ${errors} error${errors === 1 ? "" : "s"}`;
-  $("counts").className = errors ? "badge error" : "badge";
+  const warnings = state.warningCount;
+  $("counts").textContent = `${state.messages.length} message${state.messages.length === 1 ? "" : "s"}, ${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"}`;
+  $("counts").className = errors ? "badge error" : warnings ? "badge warning" : "badge";
   $("list-empty").hidden = state.messages.length > 0;
 }
 
+function insertSorted(m) {
+  let lo = 0;
+  let hi = state.messages.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (state.messages[mid].seq < m.seq) lo = mid + 1; else hi = mid;
+  }
+  state.messages.splice(lo, 0, m);
+  return lo;
+}
+
+function addFindingCounts(m, sign) {
+  const errors = m.findings.filter((f) => f.severity === "ERROR").length;
+  const warnings = m.findings.length - errors;
+  state.errorCount += sign * errors;
+  state.warningCount += sign * warnings;
+}
+
 function remember(m) {
-  if (state.bySeq.has(m.seq)) return false;
+  if (state.bySeq.has(m.seq)) {
+    const old = state.bySeq.get(m.seq);
+    const index = state.messages.indexOf(old);
+    addFindingCounts(old, -1);
+    addFindingCounts(m, 1);
+    state.messages[index] = m;
+    state.bySeq.set(m.seq, m);
+    return false;
+  }
   state.bySeq.set(m.seq, m);
-  state.messages.push(m);
-  state.errorCount += m.findings.filter((f) => f.severity === "ERROR").length;
+  insertSorted(m);
+  addFindingCounts(m, 1);
   if (m.direction === "CLIENT_TO_SERVER" && m.method === "textDocument/didOpen") {
     try { state.lastUri = JSON.parse(m.body).params.textDocument.uri; } catch (_) { /* not JSON */ }
   }
@@ -394,23 +444,48 @@ function followTail() {
 function replaceMessage(m) {
   const old = state.bySeq.get(m.seq);
   const index = state.messages.indexOf(old);
-  state.errorCount += m.findings.filter((f) => f.severity === "ERROR").length
-    - old.findings.filter((f) => f.severity === "ERROR").length;
+  addFindingCounts(old, -1);
+  addFindingCounts(m, 1);
   state.messages[index] = m;
   state.bySeq.set(m.seq, m);
   const tr = $("rows").querySelector(`tr[data-seq="${m.seq}"]`);
   if (tr) tr.replaceWith(rowFor(m));
+  else renderList();
   highlight();
   if (state.selected === m.seq) renderDetail();
   updateCounts();
 }
 
+let backfillInFlight = false;
+async function backfillAfter(afterSeq) {
+  if (backfillInFlight) return;
+  backfillInFlight = true;
+  try {
+    const data = await gql(`query($afterSeq: Int) { messages(afterSeq: $afterSeq) { ${MESSAGE_FIELDS} } }`, { afterSeq });
+    for (const m of data.messages) {
+      if (m.sessionId === state.sessionId) remember(m);
+    }
+    renderList();
+    followTail();
+  } catch (_) {
+    // reconnect/load will reconcile later
+  } finally {
+    backfillInFlight = false;
+  }
+}
+
 function appendMessage(m) {
   if (state.bySeq.has(m.seq)) { replaceMessage(m); return; }
+  const prevMax = state.messages.length ? state.messages[state.messages.length - 1].seq : 0;
   if (!remember(m)) return;
-  if (matches(m)) {
+  if (prevMax > 0 && m.seq > prevMax + 1) {
+    backfillAfter(prevMax);
+  }
+  if (m.seq > prevMax && matches(m)) {
     $("rows").append(rowFor(m));
     followTail();
+  } else {
+    renderList();
   }
   updateCounts();
 }
@@ -420,6 +495,7 @@ function resetFor(sessionId) {
   state.messages = [];
   state.bySeq = new Map();
   state.errorCount = 0;
+  state.warningCount = 0;
   state.selected = null;
   $("rows").replaceChildren();
   renderDetail();
@@ -485,17 +561,22 @@ function renderDetail() {
   const pre = document.createElement("pre");
   try { pre.textContent = JSON.stringify(JSON.parse(m.body), null, 2); }
   catch (_) { pre.textContent = m.body; }
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.textContent = "Copy to compose";
-  copy.style.margin = "0 0 0.5rem";
-  copy.addEventListener("click", () => {
-    $("send-kind").value = "raw";
-    $("method").value = "";
-    $("params").value = m.body;
-    setStatus(`copied #${m.seq} to the compose form as a raw frame`);
-  });
-  detail.replaceChildren(h, meta, ...findings, copy, pre);
+  const items = [h, meta, ...findings];
+  if (!state.mode || state.mode === "CLIENT") {
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy to compose";
+    copy.style.margin = "0 0 0.5rem";
+    copy.addEventListener("click", () => {
+      $("send-kind").value = "raw";
+      $("method").value = "";
+      $("params").value = m.body;
+      setStatus(`copied #${m.seq} to the compose form as a raw frame`);
+    });
+    items.push(copy);
+  }
+  items.push(pre);
+  detail.replaceChildren(...items);
 }
 
 function templates() {
@@ -505,7 +586,7 @@ function templates() {
   return {
     initialize: ["request", "initialize", {
       processId: null,
-      clientInfo: { name: "lsp-touchstone", version: "0.1.0" },
+      clientInfo: { name: "lsp-touchstone", version: "__LSP_TOUCHSTONE_VERSION__" },
       rootUri: root,
       workspaceFolders: [{ uri: root, name: "workspace" }],
       capabilities: {
@@ -555,7 +636,7 @@ function fillTemplates() {
 async function start() {
   let command;
   try { command = shellSplit($("command").value); }
-  catch (e) { setStatus(`the command is not a JSON array: ${e.message}`, true); return; }
+  catch (e) { setStatus(`invalid command: ${e.message}`, true); return; }
   if (!command.length) { setStatus("enter the command of a language server", true); return; }
   $("start").disabled = true;
   setStatus(`starting ${command.join(" ")}…`);
@@ -611,9 +692,14 @@ async function send(event) {
 async function openFile() {
   const path = $("open-path").value.trim();
   if (!path) { setStatus("enter the path of a file", true); return; }
-  const ext = path.split(".").pop();
-  const languageId = $("open-language").value.trim() || LANGUAGES[ext];
-  if (!languageId) { setStatus(`enter the languageId of .${ext} files`, true); return; }
+  const base = path.split(/[/\\]/).pop() || path;
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot + 1) : "";
+  const languageId = $("open-language").value.trim() || (ext ? LANGUAGES[ext] : undefined);
+  if (!languageId) {
+    setStatus(ext ? `enter the languageId of .${ext} files` : `enter the languageId of ${base}`, true);
+    return;
+  }
   try {
     const data = (await gql(`mutation($path: String!, $languageId: String!) { openFile(path: $path, languageId: $languageId) { ${MESSAGE_FIELDS} } }`,
       { path, languageId })).openFile;
@@ -646,6 +732,8 @@ function subscribe() {
       state.session = msg.payload.data.sessionChanged;
       if (state.session.id !== state.sessionId) resetFor(state.session.id);
       renderSession();
+    } else if (msg.type === "complete") {
+      ws.close();
     } else if (msg.type === "error") {
       setStatus(`subscription error: ${JSON.stringify(msg.payload)}`, true);
     }

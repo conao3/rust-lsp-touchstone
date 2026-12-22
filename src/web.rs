@@ -29,6 +29,10 @@ use crate::session::{Session, SessionOptions};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 
+fn index_html() -> String {
+    INDEX_HTML.replace("__LSP_TOUCHSTONE_VERSION__", env!("CARGO_PKG_VERSION"))
+}
+
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -444,27 +448,27 @@ impl SubscriptionRoot {
     /// Every message of every session as it is sent or received.
     async fn messages(&self, ctx: &Context<'_>) -> Result<impl Stream<Item = Message>> {
         let state = ctx.data::<Arc<AppState>>()?;
-        Ok(
-            BroadcastStream::new(state.events.subscribe()).filter_map(|event| async move {
+        Ok(BroadcastStream::new(state.events.subscribe())
+            .take_while(|event| std::future::ready(event.is_ok()))
+            .filter_map(|event| async move {
                 match event {
                     Ok(Event::Message(m)) => Some(Message::from(m.as_ref())),
                     _ => None,
                 }
-            }),
-        )
+            }))
     }
 
     /// The session's state whenever a server starts or exits.
     async fn session_changed(&self, ctx: &Context<'_>) -> Result<impl Stream<Item = SessionInfo>> {
         let state = ctx.data::<Arc<AppState>>()?;
-        Ok(
-            BroadcastStream::new(state.events.subscribe()).filter_map(|event| async move {
+        Ok(BroadcastStream::new(state.events.subscribe())
+            .take_while(|event| std::future::ready(event.is_ok()))
+            .filter_map(|event| async move {
                 match event {
                     Ok(Event::Session(info)) => Some(SessionInfo::from(info)),
                     _ => None,
                 }
-            }),
-        )
+            }))
     }
 }
 
@@ -485,7 +489,7 @@ pub fn serve_in_background(state: AppState, port: u16) -> std::io::Result<String
 pub fn router(schema: ApiSchema, addr: SocketAddr) -> Router {
     let allowed = Arc::new(allowed_hosts(addr));
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(|| async { Html(index_html()) }))
         .route(
             "/api/graphql",
             get_service(GraphQLSubscription::new(schema.clone()))
