@@ -154,6 +154,7 @@ struct Protocol {
     server_capabilities: Value,
     encoding: Option<Encoding>,
     sync_kind: i64,
+    sync_registrations: HashMap<String, i64>,
     registrations: HashMap<String, String>,
     documents: HashMap<String, TrackedDocument>,
     tokens: HashMap<String, Token>,
@@ -296,7 +297,14 @@ impl Monitor {
             .log
             .iter()
             .rev()
-            .find(|m| m.direction != Direction::ClientToServer)
+            .find(|m| m.direction == Direction::ServerToClient)
+            .or_else(|| {
+                state
+                    .log
+                    .iter()
+                    .rev()
+                    .find(|m| m.direction == Direction::ServerStderr)
+            })
             .map(|m| m.seq);
         if ended_by == EndedBy::Server
             && !protocol.exit_sent
@@ -351,7 +359,9 @@ impl Monitor {
         additions.sort_by_key(|(seq, _)| *seq);
         let mut changed = Vec::new();
         for (seq, mut finding) in additions {
-            if let Some(message) = state.log.get_mut(seq as usize - 1) {
+            if let Some(index) = (seq as usize).checked_sub(1)
+                && let Some(message) = state.log.get_mut(index)
+            {
                 finding.offset = message.offset.unwrap_or_default();
                 message.findings.push(finding);
                 changed.push(message.clone());
@@ -732,13 +742,18 @@ impl Check<'_> {
 
     fn server_declares(&self, path: &str) -> bool {
         let caps = &self.protocol.server_capabilities;
-        if let Some(rest) = path.strip_prefix("textDocumentSync")
-            && let Some(kind) = caps["textDocumentSync"].as_i64()
-        {
-            return match rest {
-                "" | ".openClose" | ".change" => kind > 0,
-                _ => false,
-            };
+        if let Some(rest) = path.strip_prefix("textDocumentSync") {
+            if let Some(kind) = caps["textDocumentSync"].as_i64() {
+                return match rest {
+                    "" | ".openClose" | ".change" => kind > 0,
+                    _ => false,
+                };
+            }
+            if matches!(rest, "" | ".change") && caps["textDocumentSync"].is_object() {
+                return caps["textDocumentSync"]["change"]
+                    .as_i64()
+                    .is_some_and(|k| k > 0);
+            }
         }
         model::capability(caps, path).is_some()
     }
@@ -797,7 +812,8 @@ impl Check<'_> {
             };
             let Some(path) = model::model()
                 .registered_by(method)
-                .find_map(|def| def.client_capability.clone())
+                .filter_map(|def| def.client_capability.clone())
+                .min_by_key(|p| (p.len(), p.clone()))
             else {
                 continue;
             };
@@ -903,10 +919,13 @@ impl Check<'_> {
             }
             "shutdown" if self.from_client => {
                 self.protocol.shutdown_sent = true;
-                self.protocol.shutdown_seq = key
+                if let Some(seq) = key
                     .as_ref()
                     .and_then(|k| self.protocol.pending_client.get(k))
-                    .map(|p| p.seq);
+                    .map(|p| p.seq)
+                {
+                    self.protocol.shutdown_seq.get_or_insert(seq);
+                }
             }
             "window/workDoneProgress/create" if !self.from_client => {
                 if let (Some(token), Some(key)) = (token_key(&params["token"]), key.clone()) {
@@ -1002,6 +1021,13 @@ impl Check<'_> {
                         self.protocol
                             .registrations
                             .insert(id.to_string(), method.to_string());
+                        if method == "textDocument/didChange"
+                            && let Some(kind) = registration["registerOptions"]["syncKind"].as_i64()
+                        {
+                            self.protocol
+                                .sync_registrations
+                                .insert(id.to_string(), kind);
+                        }
                     }
                 }
             }
@@ -1022,6 +1048,9 @@ impl Check<'_> {
                             .is_some_and(|registered| registered == method)
                     {
                         self.protocol.registrations.remove(id);
+                        if method == "textDocument/didChange" {
+                            self.protocol.sync_registrations.remove(id);
+                        }
                     }
                 }
             }
@@ -1179,7 +1208,12 @@ impl Check<'_> {
             return;
         };
         let encoding = self.protocol.encoding.unwrap_or(Encoding::Utf16);
-        let sync_kind = self.protocol.sync_kind;
+        let sync_kind = self
+            .protocol
+            .sync_registrations
+            .values()
+            .copied()
+            .fold(self.protocol.sync_kind, i64::max);
         let Some(mut tracked) = self.protocol.documents.remove(uri) else {
             self.error(
                 "sync/not-open",
@@ -1211,11 +1245,13 @@ impl Check<'_> {
                 tracked.lost = false;
                 continue;
             };
-            if sync_kind == 1 {
-                self.error(
-                    "sync/incremental-not-negotiated",
-                    format!("contentChanges/{i} has a range, but the server asked for full text (TextDocumentSyncKind.Full)"),
-                );
+            if sync_kind != 2 {
+                let message = if sync_kind == 1 {
+                    format!("contentChanges/{i} has a range, but the server asked for full text (TextDocumentSyncKind.Full)")
+                } else {
+                    format!("contentChanges/{i} has a range, but the server did not negotiate incremental sync (syncKind {sync_kind})")
+                };
+                self.error("sync/incremental-not-negotiated", message);
             }
             if tracked.lost {
                 continue;
@@ -1490,9 +1526,12 @@ fn collect_ranges(
                     if let Some(uri) = scope {
                         out.push((uri.to_string(), item.clone(), at));
                     }
-                } else if key == "changes" && item.is_object() {
-                    for (uri, edits) in item.as_object().unwrap() {
-                        collect_ranges(edits, Some(uri), origin, &format!("{at}/{uri}"), out);
+                } else if key == "changes"
+                    && let Some(changes) = item.as_object()
+                {
+                    for (uri, edits) in changes {
+                        let pointer = format!("{at}/{}", model::escape(uri));
+                        collect_ranges(edits, Some(uri), origin, &pointer, out);
                     }
                 } else {
                     collect_ranges(item, scope, origin, &at, out);
@@ -2268,5 +2307,156 @@ mod tests {
             last,
             json!({"SessionEnd": {"SessionId": 9, "EndedBy": "server", "ExitCode": 3}})
         );
+    }
+
+    #[test]
+    fn text_document_sync_object_and_dynamic_registration_govern_did_change() {
+        let open = json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": "file:///a", "languageId": "rust", "version": 1, "text": "hello"}}
+        });
+        let range_change = |version: i64| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": "file:///a", "version": version},
+                    "contentChanges": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "text": "H"}]
+                }
+            })
+        };
+
+        for caps in [
+            json!({"textDocumentSync": 0}),
+            json!({"textDocumentSync": {"openClose": true, "change": 0}}),
+            json!({"textDocumentSync": {"openClose": true}}),
+        ] {
+            let mut f = Fixture::new(json!({}), caps);
+            f.client(open.clone());
+            let found = f.client(range_change(2));
+            assert!(
+                found.contains(&"capability/server-did-not-declare"),
+                "expected capability/server-did-not-declare: {found:?}"
+            );
+            assert!(
+                found.contains(&"sync/incremental-not-negotiated"),
+                "expected sync/incremental-not-negotiated: {found:?}"
+            );
+        }
+
+        for caps in [
+            json!({"textDocumentSync": 1}),
+            json!({"textDocumentSync": {"openClose": true, "change": 1}}),
+        ] {
+            let mut f = Fixture::new(json!({}), caps);
+            f.client(open.clone());
+            let found = f.client(range_change(2));
+            assert!(
+                !found.contains(&"capability/server-did-not-declare"),
+                "unexpected capability finding: {found:?}"
+            );
+            assert!(
+                found.contains(&"sync/incremental-not-negotiated"),
+                "expected sync/incremental-not-negotiated: {found:?}"
+            );
+        }
+
+        for caps in [
+            json!({"textDocumentSync": 2}),
+            json!({"textDocumentSync": {"openClose": true, "change": 2}}),
+        ] {
+            let mut f = Fixture::new(json!({}), caps);
+            f.client(open.clone());
+            assert!(f.client(range_change(2)).is_empty());
+        }
+
+        let mut f = Fixture::new(
+            json!({"textDocument": {"synchronization": {"dynamicRegistration": true}}}),
+            json!({"textDocumentSync": 0}),
+        );
+        f.client(open);
+        f.server(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "client/registerCapability",
+            "params": {"registrations": [{"id": "sync-1", "method": "textDocument/didChange", "registerOptions": {"syncKind": 2}}]}
+        }));
+        f.client(json!({"jsonrpc": "2.0", "id": 10, "result": null}));
+        assert!(f.client(range_change(2)).is_empty());
+
+        f.server(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "client/unregisterCapability",
+            "params": {"unregisterations": [{"id": "sync-1", "method": "textDocument/didChange"}]}
+        }));
+        f.client(json!({"jsonrpc": "2.0", "id": 11, "result": null}));
+        let after_unreg = f.client(range_change(3));
+        assert!(after_unreg.contains(&"capability/server-did-not-declare"));
+        assert!(after_unreg.contains(&"sync/incremental-not-negotiated"));
+    }
+
+    #[test]
+    fn semantic_tokens_dynamic_registration_picks_shortest_capability_path() {
+        let mut f = Fixture::new(json!({}), json!({}));
+        f.server(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "client/registerCapability",
+            "params": {"registrations": [{"id": "sem", "method": "textDocument/semanticTokens"}]}
+        }));
+        let messages = f.monitor.messages(None);
+        let finding = messages
+            .iter()
+            .flat_map(|m| &m.findings)
+            .find(|x| x.code == "capability/dynamic-registration-not-supported")
+            .unwrap();
+        assert!(
+            finding
+                .message
+                .contains("textDocument.semanticTokens.dynamicRegistration"),
+            "{}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn workspace_edit_changes_keys_are_rfc6901_escaped() {
+        let uri = "file:///tmp/a~b/c.rs";
+        let edit = json!({
+            "changes": {
+                uri: [{
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "newText": "x"
+                }]
+            }
+        });
+        let mut out = Vec::new();
+        collect_ranges(&edit, None, None, "/params/edit", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, uri);
+        assert_eq!(
+            out[0].2,
+            "/params/edit/changes/file:~1~1~1tmp~1a~0b~1c.rs/0/range"
+        );
+    }
+
+    #[test]
+    fn server_exit_without_exit_prefers_server_message_over_stderr() {
+        let f = Fixture::new(json!({}), json!({}));
+        f.monitor.observe_stderr("boom".to_string());
+        f.monitor.mark_exited(Some(1), EndedBy::Server);
+        let messages = f.monitor.messages(None);
+        let flagged: Vec<_> = messages
+            .iter()
+            .filter(|m| {
+                m.findings
+                    .iter()
+                    .any(|x| x.code == "lifecycle/server-exited-without-exit")
+            })
+            .collect();
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(flagged[0].direction, Direction::ServerToClient);
     }
 }

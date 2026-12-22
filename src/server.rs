@@ -227,7 +227,10 @@ impl<W: Write> Server<W> {
             "textDocument/completion" => Ok(self.completion(params)),
             "completionItem/resolve" => {
                 let mut item = params.clone();
-                item["documentation"] = self.markup("Resolved by `lsp-touchstone`.");
+                item["documentation"] = self.markup(
+                    "textDocument.completion.completionItem.documentationFormat",
+                    "Resolved by `lsp-touchstone`.",
+                );
                 Ok(item)
             }
             "textDocument/definition" => Ok(self.definition(params)),
@@ -407,13 +410,8 @@ impl<W: Write> Server<W> {
         }
     }
 
-    fn markup(&self, text: &str) -> Value {
-        if self.supports_value("textDocument.hover.contentFormat", "markdown")
-            || self.supports_value(
-                "textDocument.completion.completionItem.documentationFormat",
-                "markdown",
-            )
-        {
+    fn markup(&self, capability_path: &str, text: &str) -> Value {
+        if self.supports_value(capability_path, "markdown") {
             json!({"kind": "markdown", "value": text})
         } else {
             json!({"kind": "plaintext", "value": text.replace('`', "")})
@@ -465,7 +463,10 @@ impl<W: Write> Server<W> {
         let (start, end) = Self::word(&content, index);
         let word: String = content.chars().skip(start).take(end - start).collect();
         json!({
-            "contents": self.markup(&format!("`{word}` in {:?} positions, from `lsp-touchstone`", self.encoding())),
+            "contents": self.markup(
+                "textDocument.hover.contentFormat",
+                &format!("`{word}` in {:?} positions, from `lsp-touchstone`", self.encoding()),
+            ),
             "range": self.range(line, &content, start, end),
         })
     }
@@ -702,6 +703,81 @@ mod tests {
                 "client/registerCapability",
                 "workspace/configuration"
             ]
+        );
+    }
+
+    #[test]
+    fn hover_and_completion_resolve_use_their_own_markup_capabilities() {
+        let run_with_caps = |caps: Value| -> (String, String) {
+            let input = [
+                frame(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"processId": null, "rootUri": null, "capabilities": caps}
+                })),
+                frame(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})),
+                frame(json!({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": "file:///a.rs", "languageId": "rust", "version": 1, "text": "hello"}}
+                })),
+                frame(json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "textDocument/hover",
+                    "params": {"textDocument": {"uri": "file:///a.rs"}, "position": {"line": 0, "character": 0}}
+                })),
+                frame(json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "completionItem/resolve",
+                    "params": {"label": "touchstone_resolve"}
+                })),
+            ]
+            .concat();
+            let (events, _) = broadcast::channel(64);
+            let monitor = Arc::new(Monitor::new(1, vec![], false, events, None));
+            Server::new(Arc::clone(&monitor), Vec::new())
+                .serve(input.as_bytes())
+                .unwrap();
+            let responses: Vec<Value> = monitor
+                .messages(None)
+                .into_iter()
+                .filter(|m| {
+                    m.direction == Direction::ServerToClient
+                        && m.kind == Some(jsonrpc::Kind::Response)
+                })
+                .map(|m| serde_json::from_str(&m.body).unwrap())
+                .collect();
+            let hover_kind = responses
+                .iter()
+                .find(|r| r["id"] == 2)
+                .unwrap()["result"]["contents"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let resolve_kind = responses
+                .iter()
+                .find(|r| r["id"] == 3)
+                .unwrap()["result"]["documentation"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (hover_kind, resolve_kind)
+        };
+
+        assert_eq!(
+            run_with_caps(json!({"textDocument": {"hover": {"contentFormat": ["markdown"]}}})),
+            ("markdown".to_string(), "plaintext".to_string())
+        );
+        assert_eq!(
+            run_with_caps(json!({
+                "textDocument": {
+                    "completion": {"completionItem": {"documentationFormat": ["markdown"]}}
+                }
+            })),
+            ("plaintext".to_string(), "markdown".to_string())
         );
     }
 }

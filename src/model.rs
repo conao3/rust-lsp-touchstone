@@ -1,7 +1,8 @@
 //! The LSP specification's meta model (`spec/metaModel.json`), embedded and interpreted: message
 //! definitions, capability bindings and a validator for every type the specification defines.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use serde_json::Value;
@@ -39,7 +40,7 @@ pub struct Issue {
 
 pub struct Model {
     pub version: String,
-    messages: HashMap<String, MessageDef>,
+    messages: BTreeMap<String, MessageDef>,
     structures: HashMap<String, Value>,
     enumerations: HashMap<String, Value>,
     aliases: HashMap<String, Value>,
@@ -69,7 +70,7 @@ fn by_name(value: &Value, key: &str) -> Result<HashMap<String, Value>, String> {
 impl Model {
     fn parse(text: &str) -> Result<Model, String> {
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let mut messages = HashMap::new();
+        let mut messages = BTreeMap::new();
         for (key, is_request) in [("requests", true), ("notifications", false)] {
             for def in value[key]
                 .as_array()
@@ -167,14 +168,11 @@ impl Model {
                 }
             },
             "tuple" => {
-                let expected = ty["items"].as_array().map_or(0, Vec::len);
-                match value.as_array() {
-                    Some(items) if items.len() == expected => {
-                        for (i, (item, item_ty)) in items
-                            .iter()
-                            .zip(ty["items"].as_array().unwrap())
-                            .enumerate()
-                        {
+                let expected_items = ty["items"].as_array();
+                let expected = expected_items.map_or(0, Vec::len);
+                match (value.as_array(), expected_items) {
+                    (Some(items), Some(expected_items)) if items.len() == expected => {
+                        for (i, (item, item_ty)) in items.iter().zip(expected_items).enumerate() {
                             self.check(item_ty, item, &format!("{path}/{i}"), issues);
                         }
                     }
@@ -253,8 +251,10 @@ impl Model {
                 candidates.push(found);
             }
         }
-        if candidates.len() == 1 {
-            issues.extend(candidates.pop().unwrap());
+        if candidates.len() == 1
+            && let Some(single) = candidates.pop()
+        {
+            issues.extend(single);
             return;
         }
         issues.push(Issue {
@@ -284,6 +284,9 @@ impl Model {
                         .get(name)
                         .is_some_and(|alias| self.is_object_type(&alias["type"]))
             }
+            Some("and") | Some("or") => ty["items"].as_array().is_some_and(|items| {
+                !items.is_empty() && items.iter().all(|item| self.is_object_type(item))
+            }),
             _ => false,
         }
     }
@@ -414,7 +417,7 @@ impl Model {
     }
 }
 
-fn check_base(name: &str, value: &Value) -> Result<(), &'static str> {
+fn check_base(name: &str, value: &Value) -> Result<(), Cow<'static, str>> {
     let ok = match name {
         "string" | "URI" | "DocumentUri" => value.is_string(),
         "integer" => value
@@ -430,12 +433,14 @@ fn check_base(name: &str, value: &Value) -> Result<(), &'static str> {
         return Ok(());
     }
     Err(match name {
-        "integer" => "an integer in [-2^31, 2^31-1]",
-        "uinteger" => "an unsigned integer in [0, 2^31-1]",
-        "decimal" => "a number",
-        "boolean" => "a boolean",
-        "null" => "null",
-        _ => "a string",
+        "string" | "URI" | "DocumentUri" => Cow::Borrowed("a string"),
+        "integer" => Cow::Borrowed("an integer in [-2^31, 2^31-1]"),
+        "uinteger" => Cow::Borrowed("an unsigned integer in [0, 2^31-1]"),
+        "decimal" => Cow::Borrowed("a number"),
+        "boolean" => Cow::Borrowed("a boolean"),
+        "null" => Cow::Borrowed("null"),
+        "" => Cow::Borrowed("a known base type"),
+        other => Cow::Owned(format!("base type {other:?}")),
     })
 }
 
@@ -460,7 +465,7 @@ fn type_name(ty: &Value) -> String {
     }
 }
 
-fn escape(key: &str) -> String {
+pub(crate) fn escape(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
@@ -561,5 +566,61 @@ mod tests {
         assert!(capability(&caps, "textDocument.hover").is_some());
         assert!(capability(&caps, "definitionProvider").is_none());
         assert!(capability(&caps, "workspace.applyEdit").is_none());
+    }
+
+    #[test]
+    fn object_unions_intersections_and_unknown_bases_report_precise_issues() {
+        let and_or_null = json!({
+            "kind": "or",
+            "items": [
+                {
+                    "kind": "and",
+                    "items": [
+                        {"kind": "literal", "value": {"properties": [{"name": "a", "type": {"kind": "base", "name": "string"}}]}},
+                        {"kind": "literal", "value": {"properties": [{"name": "b", "type": {"kind": "base", "name": "integer"}}]}}
+                    ]
+                },
+                {"kind": "base", "name": "null"}
+            ]
+        });
+        let issues = model().validate(&and_or_null, &json!({"a": "ok"}), "/result");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "types/missing-property" && i.path == "/result/b"),
+            "{issues:?}"
+        );
+        assert!(
+            !issues.iter().any(|i| i.code == "types/no-alternative-matches"),
+            "{issues:?}"
+        );
+
+        let nested_or = json!({
+            "kind": "or",
+            "items": [
+                {
+                    "kind": "or",
+                    "items": [
+                        {"kind": "literal", "value": {"properties": [{"name": "x", "type": {"kind": "base", "name": "integer"}}]}},
+                        {"kind": "map", "key": {"kind": "base", "name": "string"}, "value": {"kind": "base", "name": "integer"}}
+                    ]
+                },
+                {"kind": "base", "name": "null"}
+            ]
+        });
+        assert!(model().is_object_type(&nested_or["items"][0]));
+
+        let bad_tuple = json!({"kind": "tuple"});
+        let tuple_issues = model().validate(&bad_tuple, &json!([1]), "/params");
+        assert_eq!(tuple_issues[0].code, "types/wrong-type");
+
+        let unknown_base = json!({"kind": "base", "name": "RegExp"});
+        let base_issues = model().validate(&unknown_base, &json!("abc"), "/params");
+        assert_eq!(base_issues[0].code, "types/wrong-type");
+        assert!(
+            base_issues[0].message.contains("RegExp"),
+            "{}",
+            base_issues[0].message
+        );
     }
 }
