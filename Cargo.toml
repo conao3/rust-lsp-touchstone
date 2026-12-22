@@ -5,6 +5,10 @@ edition = "2024"
 description = "A strict LSP client, server and checking proxy for testing Language Server Protocol implementations"
 license = "Apache-2.0"
 repository = "https://github.com/conao3/rust-lsp-touchstone"
+homepage = "https://github.com/conao3/rust-lsp-touchstone"
+readme = "README.md"
+keywords = ["lsp", "language-server", "testing", "proxy", "jsonrpc"]
+categories = ["development-tools::testing", "command-line-utilities"]
 
 [dependencies]
 async-graphql = "7"

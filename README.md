@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/conao3/rust-lsp-touchstone/actions/workflows/ci.yml"><img src="https://github.com/conao3/rust-lsp-touchstone/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://crates.io/crates/lsp-touchstone"><img src="https://img.shields.io/crates/v/lsp-touchstone" alt="crates.io"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/rust-lsp-touchstone" alt="License: Apache-2.0"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-edition%202024-orange" alt="Rust edition 2024"></a>
   <a href="spec/README.md"><img src="https://img.shields.io/badge/LSP-3.18.0-blue" alt="LSP 3.18.0"></a>
@@ -17,6 +18,7 @@
   <a href="#usage">Usage</a> |
   <a href="docs/rules.md">Rules</a> |
   <a href="docs/editors.md">Editors</a> |
+  <a href="docs/agents.md">Agents</a> |
   <a href="#development">Development</a>
 </p>
 
