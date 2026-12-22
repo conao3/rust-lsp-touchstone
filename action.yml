@@ -51,7 +51,7 @@ runs:
   using: composite
   steps:
     - if: inputs.install-nix == 'true'
-      uses: cachix/install-nix-action@v31.11.5
+      uses: cachix/install-nix-action@v32.1.1
     - shell: bash
       run: |
         nix build "path:$GITHUB_ACTION_PATH" --out-link "$RUNNER_TEMP/lsp-touchstone"
@@ -94,14 +94,31 @@ runs:
         code=$?
         set -e
         if [ "$code" -ne 0 ] && [ "$code" -ne 254 ]; then
+          {
+            echo "### lsp-touchstone ($MODE) failed"
+            echo
+            echo "lsp-touchstone exited with code $code."
+            if [ -s "$report" ]; then
+              echo
+              echo "Output:"
+              cat "$report"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
         fi
         {
-          echo "### lsp-touchstone ($MODE): \`${command[*]}\`"
+          echo "### lsp-touchstone ($MODE)"
           echo
+          printf 'Command: %s\n\n' "${command[*]}"
           lsp-touchstone --output table check check-record --target "$MODE" --record-file "$RECORD_FILE" || true
         } >> "$GITHUB_STEP_SUMMARY"
-        jq -r --arg target "$MODE" '.Findings[] | select(.Party == $target) | "::\(if .Severity == "error" then "error" else "warning" end) title=\(.Code)::\(.Method // "-") (session \(.SessionId), message \(.Seq)): \(.Message)"' "$report"
+        jq -r --arg target "$MODE" '
+          def esc_data: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+          def esc_prop: esc_data | gsub(":"; "%3A") | gsub(","; "%2C");
+          .Findings[]
+          | select(.Party == $target)
+          | "::\(if .Severity == "error" then "error" else "warning" end) title=\(.Code | esc_prop)::\(((.Method // "-") + " (session " + (.SessionId | tostring) + ", message " + (.Seq | tostring) + "): " + .Message) | esc_data)"
+        ' "$report"
         {
           echo "errors=$(jq .Errors "$report")"
           echo "warnings=$(jq .Warnings "$report")"
