@@ -1,6 +1,11 @@
 name: Editors
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/editors.yml
+      - docs/editors.md
+      - src/**
   workflow_dispatch:
 
 permissions:

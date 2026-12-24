@@ -7,8 +7,15 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'cachix/install-nix-action@v32.1.1'
+    '.github/workflows/audit.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
+    '.github/workflows/editors.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
         - 'cachix/install-nix-action@v32.1.1'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
