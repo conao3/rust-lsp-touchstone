@@ -9,20 +9,21 @@ use std::sync::{Arc, Mutex};
 use async_graphql::{
     Context, Enum, Error, ID, InputObject, Object, Result, Schema, SimpleObject, Subscription,
 };
-use async_graphql_axum::{GraphQL, GraphQLSubscription};
+use async_graphql_axum::{GraphQL, GraphQLProtocol, GraphQLWebSocket};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Request, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, get_service};
+use axum::routing::{get, post_service};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::finding;
+use crate::framing::Limits;
 use crate::jsonrpc;
 use crate::monitor::{self as session, Event, Monitor};
 use crate::session::{Session, SessionOptions};
@@ -54,6 +55,7 @@ pub struct AppState {
     events: broadcast::Sender<Event>,
     record: Option<Arc<Mutex<File>>>,
     working_directory: PathBuf,
+    limits: Limits,
 }
 
 impl AppState {
@@ -68,7 +70,29 @@ impl AppState {
             events,
             record: record.map(|file| Arc::new(Mutex::new(file))),
             working_directory: std::env::current_dir()?,
+            limits: Limits::default(),
         })
+    }
+
+    /// Limits the frames the servers started from the page may send.
+    pub fn limited(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The file `path` names in the working directory. The page may be reachable for others than
+    /// the person who started it, so it opens nothing outside.
+    fn file_in_working_directory(&self, path: &str) -> std::io::Result<PathBuf> {
+        let root = self.working_directory.canonicalize()?;
+        let file = root.join(path).canonicalize()?;
+        if file.starts_with(&root) {
+            Ok(file)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{path} is outside the working directory"),
+            ))
+        }
     }
 
     /// A page that watches `monitor`, whose events go to `events`.
@@ -86,6 +110,7 @@ impl AppState {
             events,
             record: None,
             working_directory: std::env::current_dir()?,
+            limits: Limits::default(),
         })
     }
 
@@ -275,6 +300,8 @@ impl From<session::SessionInfo> for SessionInfo {
 pub struct Environment {
     /// What this page drives or watches.
     mode: UiMode,
+    /// The version of lsp-touchstone.
+    version: String,
     /// The directory lsp-touchstone runs in, as an absolute path.
     working_directory: String,
     /// The same directory as a `file://` URI.
@@ -301,6 +328,7 @@ impl QueryRoot {
             .map_err(|()| Error::new("the working directory is not an absolute path"))?;
         Ok(Environment {
             mode: state.mode,
+            version: env!("CARGO_PKG_VERSION").to_string(),
             working_directory: dir.display().to_string(),
             working_directory_uri: uri.as_str().trim_end_matches('/').to_string(),
         })
@@ -312,12 +340,23 @@ impl QueryRoot {
         Ok(state.monitor().map(|m| m.info().into()))
     }
 
-    /// The messages of the current session, after `afterSeq` when it is given.
-    async fn messages(&self, ctx: &Context<'_>, after_seq: Option<u64>) -> Result<Vec<Message>> {
+    /// The messages of the current session in order, after `afterSeq` and at most `limit` of them
+    /// when they are given. A proxy keeps the newest messages only.
+    async fn messages(
+        &self,
+        ctx: &Context<'_>,
+        after_seq: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>> {
         let state = ctx.data::<Arc<AppState>>()?;
         Ok(state
             .monitor()
-            .map(|s| s.messages(after_seq).iter().map(Into::into).collect())
+            .map(|s| {
+                s.messages_page(after_seq, limit.map(|n| n as usize))
+                    .iter()
+                    .map(Into::into)
+                    .collect()
+            })
             .unwrap_or_default())
     }
 }
@@ -372,6 +411,7 @@ impl MutationRoot {
                 SessionOptions {
                     command: input.command,
                     auto_respond: input.auto_respond,
+                    limits: worker_state.limits,
                 },
                 worker_state.events.clone(),
                 worker_state.record.clone(),
@@ -427,17 +467,20 @@ impl MutationRoot {
     }
 
     /// Sends `textDocument/didOpen` with the contents of a file. `path` is relative to the
-    /// working directory unless it is absolute.
+    /// working directory unless it is absolute, and names a file inside it.
     async fn open_file(
         &self,
         ctx: &Context<'_>,
         path: String,
         language_id: String,
     ) -> Result<Message> {
-        let state = ctx.data::<Arc<AppState>>()?;
+        let state = Arc::clone(ctx.data::<Arc<AppState>>()?);
         let session = state.running()?;
-        let path = state.working_directory.join(path);
-        run_blocking(move || Ok((&session.open_file(&path, &language_id)?).into())).await
+        run_blocking(move || {
+            let path = state.file_in_working_directory(&path)?;
+            Ok((&session.open_file(&path, &language_id)?).into())
+        })
+        .await
     }
 }
 
@@ -472,29 +515,102 @@ impl SubscriptionRoot {
     }
 }
 
+/// The secret that lets a page use the API. It is in the URL lsp-touchstone prints, so that other
+/// processes and users of the machine cannot start programs or read files through the port.
+#[derive(Clone)]
+pub struct Token(Arc<str>);
+
+impl Token {
+    pub fn random() -> std::io::Result<Token> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes)?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Token(hex.into()))
+    }
+
+    /// Compares in a time that does not depend on where the first difference is.
+    fn matches(&self, given: &str) -> bool {
+        given.len() == self.0.len()
+            && given
+                .bytes()
+                .zip(self.0.bytes())
+                .fold(0, |diff, (a, b)| diff | (a ^ b))
+                == 0
+    }
+
+    fn authorizes(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|given| self.matches(given))
+    }
+
+    /// The URL of the page served on `addr`.
+    pub fn url(&self, addr: SocketAddr) -> String {
+        format!("http://127.0.0.1:{}/?token={}", addr.port(), self.0)
+    }
+}
+
 /// Serves the page for `state` on 127.0.0.1:`port` from a thread of its own and returns its URL.
 pub fn serve_in_background(state: AppState, port: u16) -> std::io::Result<String> {
     let runtime = tokio::runtime::Runtime::new()?;
     let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))?;
     let addr = listener.local_addr()?;
+    let token = Token::random()?;
+    let url = token.url(addr);
     let schema = schema(Arc::new(state));
     std::thread::spawn(move || {
         runtime.block_on(async move {
-            let _ = axum::serve(listener, router(schema, addr)).await;
+            let _ = axum::serve(listener, router(schema, addr, token)).await;
         });
     });
-    Ok(format!("http://127.0.0.1:{}/", addr.port()))
+    Ok(url)
 }
 
-pub fn router(schema: ApiSchema, addr: SocketAddr) -> Router {
+/// The page, which holds no secret, and the API. Queries and mutations need the token in
+/// `Authorization: Bearer`, subscriptions in the `token` of the `connection_init` payload.
+pub fn router(schema: ApiSchema, addr: SocketAddr, token: Token) -> Router {
     let allowed = Arc::new(allowed_hosts(addr));
+    let post_token = token.clone();
+    let api = post_service(GraphQL::new(schema.clone()))
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let authorized = post_token.authorizes(request.headers());
+            async move {
+                if !authorized {
+                    return (StatusCode::UNAUTHORIZED, "missing or wrong token").into_response();
+                }
+                next.run(request).await
+            }
+        }))
+        .get(
+            move |protocol: GraphQLProtocol, upgrade: WebSocketUpgrade| async move {
+                upgrade
+                    .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
+                    .on_upgrade(move |socket| {
+                        GraphQLWebSocket::new(socket, schema, protocol)
+                            .on_connection_init(move |payload: Value| async move {
+                                if payload["token"].as_str().is_some_and(|t| token.matches(t)) {
+                                    Ok(async_graphql::Data::default())
+                                } else {
+                                    Err(Error::new("missing or wrong token"))
+                                }
+                            })
+                            .serve()
+                    })
+            },
+        );
     Router::new()
-        .route("/", get(|| async { Html(index_html()) }))
         .route(
-            "/api/graphql",
-            get_service(GraphQLSubscription::new(schema.clone()))
-                .post_service(GraphQL::new(schema)),
+            "/",
+            get(|| async {
+                (
+                    [(header::REFERRER_POLICY, "no-referrer")],
+                    Html(index_html()),
+                )
+            }),
         )
+        .route("/api/graphql", api)
         .layer(middleware::from_fn(move |request, next| {
             let allowed = Arc::clone(&allowed);
             async move { check_origin(&allowed, request, next).await }

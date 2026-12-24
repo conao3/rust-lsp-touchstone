@@ -25,9 +25,10 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::codes;
 use crate::document::{self, Located};
 use crate::finding::{Finding, Severity};
-use crate::framing::{FrameReader, FramingError};
+use crate::framing::{FrameReader, FramingError, Limits};
 use crate::jsonrpc::{self, Kind};
 use crate::model::capability;
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor};
@@ -44,6 +45,8 @@ pub struct ServerOptions {
     pub record: Option<File>,
     pub web_ui_port: Option<u16>,
     pub probe_undeclared_requests: bool,
+    /// The limits on the frames the client sends.
+    pub limits: Limits,
 }
 
 /// Serves on stdio until `exit` and returns the exit code (0 after `shutdown`, 1 otherwise).
@@ -64,6 +67,7 @@ pub fn run(options: ServerOptions) -> io::Result<i32> {
     }
     let code = Server::new(Arc::clone(&monitor), io::stdout())
         .probing(options.probe_undeclared_requests)
+        .limited(options.limits)
         .serve(io::stdin())?;
     monitor.mark_exited(Some(code), EndedBy::Client);
     monitor.check_record_ok()?;
@@ -88,6 +92,7 @@ pub struct Server<W> {
     shutdown: bool,
     awaiting_edit: Option<(String, String)>,
     probe: bool,
+    limits: Limits,
 }
 
 impl<W: Write> Server<W> {
@@ -102,6 +107,7 @@ impl<W: Write> Server<W> {
             shutdown: false,
             awaiting_edit: None,
             probe: false,
+            limits: Limits::default(),
         }
     }
 
@@ -112,8 +118,14 @@ impl<W: Write> Server<W> {
         self
     }
 
+    /// Reads the client's frames within `limits`.
+    pub fn limited(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     pub fn serve(&mut self, input: impl Read) -> io::Result<i32> {
-        let mut reader = FrameReader::new(BufReader::new(input));
+        let mut reader = FrameReader::with_limits(BufReader::new(input), self.limits);
         loop {
             let frame = match reader.read_frame() {
                 Ok(Some(frame)) => frame,
@@ -365,7 +377,7 @@ impl<W: Write> Server<W> {
                         logged.seq,
                         Finding::new(
                             Severity::Error,
-                            "client/configuration-length-mismatch",
+                            codes::CLIENT_CONFIGURATION_LENGTH_MISMATCH,
                             format!("workspace/configuration asked for {expected} items, but {} came back", items.len()),
                             0,
                         ),
@@ -383,7 +395,7 @@ impl<W: Write> Server<W> {
                         logged.seq,
                         Finding::new(
                             Severity::Warning,
-                            "client/apply-edit-refused",
+                            codes::CLIENT_APPLY_EDIT_REFUSED,
                             format!("the client did not apply the edit: {reason}"),
                             0,
                         ),
@@ -402,7 +414,7 @@ impl<W: Write> Server<W> {
                 logged.seq,
                 Finding::new(
                     Severity::Error,
-                    "client/apply-edit-not-reflected",
+                    codes::CLIENT_APPLY_EDIT_NOT_REFLECTED,
                     "the first didChange after an applied workspace/applyEdit does not produce the edited text".to_string(),
                     0,
                 ),

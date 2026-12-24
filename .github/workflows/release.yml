@@ -71,6 +71,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           read -ra files <<< "$VERSION_FILES"
           git commit -m "Bump version to $VERSION" -- "${files[@]}"
+      - name: Verify the package and its version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          nix build --out-link "$RUNNER_TEMP/package"
+          packaged=$(nix eval --raw .#default.version)
+          built=$("$RUNNER_TEMP/package/bin/$CRATE" --version)
+          if [[ "$packaged" != "$VERSION" || "$built" != "$CRATE $VERSION" ]]; then
+            echo "::error::Expected version $VERSION; the package says $packaged and the binary says $built."
+            exit 1
+          fi
       - name: Verify crate
         run: nix develop --command cargo publish --locked --dry-run
       - name: Bundle the version commit
@@ -153,15 +164,57 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
+  binaries:
+    name: Build ${{ matrix.target }}
+    needs: [check, tag]
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: v${{ needs.check.outputs.version }}
+          persist-credentials: false
+      - name: Build binary
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          cargo +stable build --locked --release --target "$TARGET"
+      - name: Pack binary
+        run: |
+          mkdir dist
+          tar -C "target/$TARGET/release" -czf "dist/$CRATE-$TARGET.tar.gz" "$CRATE"
+          cd dist
+          shasum -a 256 "$CRATE-$TARGET.tar.gz" > "$CRATE-$TARGET.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist
+          retention-days: 1
+
   github-release:
     name: Create GitHub Release
-    needs: [check, publish]
+    needs: [check, publish, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
-        run: gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$CRATE v$VERSION" --generate-notes
+        run: gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$CRATE v$VERSION" --generate-notes

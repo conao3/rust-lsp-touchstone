@@ -1,0 +1,23 @@
+name: Editors
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-editors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make check-editors
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: editor-sessions
+          path: |
+            test-out/editors/*/record.ndjson
+            test-out/editors/*/editor.log

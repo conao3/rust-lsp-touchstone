@@ -213,12 +213,17 @@ const state = {
   lastUri: null,
 };
 
+// The URL lsp-touchstone prints carries the token of its API.
+const TOKEN = new URLSearchParams(location.search).get("token") ?? "";
+const TOKEN_HELP = "the token is missing or wrong; open the URL lsp-touchstone printed";
+
 async function gql(query, variables = {}) {
   const response = await fetch(ENDPOINT, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
     body: JSON.stringify({ query, variables }),
   });
+  if (response.status === 401) throw new Error(TOKEN_HELP);
   const payload = await response.json();
   if (payload.errors && payload.errors.length) {
     throw new Error(payload.errors.map((e) => e.message).join("; "));
@@ -714,10 +719,11 @@ async function openFile() {
 function subscribe() {
   const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${ENDPOINT}`;
   const ws = new WebSocket(url, "graphql-transport-ws");
-  ws.addEventListener("open", () => ws.send(JSON.stringify({ type: "connection_init" })));
+  ws.addEventListener("open", () => ws.send(JSON.stringify({ type: "connection_init", payload: { token: TOKEN } })));
   ws.addEventListener("message", async (event) => {
     const msg = JSON.parse(event.data);
     if (msg.type === "connection_ack") {
+      accepted = true;
       ws.send(JSON.stringify({ id: "messages", type: "subscribe", payload: { query: `subscription { messages { ${MESSAGE_FIELDS} } }` } }));
       ws.send(JSON.stringify({ id: "session", type: "subscribe", payload: { query: `subscription { sessionChanged { ${SESSION_FIELDS} } }` } }));
       $("connection").textContent = "live";
@@ -738,7 +744,13 @@ function subscribe() {
       setStatus(`subscription error: ${JSON.stringify(msg.payload)}`, true);
     }
   });
-  ws.addEventListener("close", () => {
+  let accepted = false;
+  ws.addEventListener("close", (event) => {
+    if (!accepted && event.code === 1002) {
+      $("connection").textContent = "refused";
+      setStatus(TOKEN_HELP, true);
+      return;
+    }
     $("connection").textContent = "disconnected; reconnecting…";
     setTimeout(subscribe, 1000);
   });

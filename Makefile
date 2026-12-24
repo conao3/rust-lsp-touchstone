@@ -22,6 +22,13 @@ audit: sync
 check-editors:
 	nix develop .#editors --command bash -c 'cargo build && tests/editors/run.sh'
 
+# Runs the web UI in Chromium; `npx --prefix tests/ui playwright install chromium` installs it.
+.PHONY: check-ui
+check-ui:
+	cargo build
+	npm ci --prefix tests/ui
+	npm test --prefix tests/ui
+
 .PHONY: fmt
 fmt:
 	nix fmt

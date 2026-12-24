@@ -26,11 +26,21 @@ inputs:
   probe-undeclared-requests:
     description: In `client` mode, make the strict server also send the requests the client did not declare.
     default: "false"
+  timeout-seconds:
+    description: >-
+      In `client` mode, the seconds the client may run (120 when empty). In `server` mode, the
+      seconds to wait for each round of responses (30 when empty).
+    default: ""
+  version:
+    description: >-
+      The release whose binary to download, such as `0.2.0` (Linux on x86-64, macOS on arm64). When
+      empty, the action builds its own checkout with Nix.
+    default: ""
   fail-on-error:
     description: Fail the step when a session has an error.
     default: "true"
   install-nix:
-    description: Install Nix first; set to false when the job already has it.
+    description: Install Nix first when `version` is empty; set to false when the job already has it.
     default: "true"
 
 outputs:
@@ -50,12 +60,35 @@ outputs:
 runs:
   using: composite
   steps:
-    - if: inputs.install-nix == 'true'
+    - if: inputs.version == '' && inputs.install-nix == 'true'
       uses: cachix/install-nix-action@v32.1.1
-    - shell: bash
+    - if: inputs.version == ''
+      shell: bash
       run: |
         nix build "path:$GITHUB_ACTION_PATH" --out-link "$RUNNER_TEMP/lsp-touchstone"
         echo "$RUNNER_TEMP/lsp-touchstone/bin" >> "$GITHUB_PATH"
+    - if: inputs.version != ''
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-unknown-linux-musl ;;
+          macOS-ARM64) target=aarch64-apple-darwin ;;
+          *)
+            echo "::error::lsp-touchstone has no binary for $RUNNER_OS on $RUNNER_ARCH; leave version empty to build it with Nix"
+            exit 1
+            ;;
+        esac
+        archive="lsp-touchstone-$target.tar.gz"
+        mkdir -p "$RUNNER_TEMP/lsp-touchstone-bin"
+        cd "$RUNNER_TEMP/lsp-touchstone-bin"
+        for file in "$archive" "$archive.sha256"; do
+          curl -fsSL --retry 3 -o "$file" "https://github.com/conao3/rust-lsp-touchstone/releases/download/v${VERSION#v}/$file"
+        done
+        shasum -a 256 -c "$archive.sha256"
+        tar -xzf "$archive"
+        echo "$PWD" >> "$GITHUB_PATH"
     - id: check
       shell: bash
       env:
@@ -66,14 +99,21 @@ runs:
         LANGUAGE_ID: ${{ inputs.language-id }}
         FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
         PROBE: ${{ inputs.probe-undeclared-requests }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
       run: |
-        mapfile -t command < <(printf '%s\n' "$COMMAND" | sed '/^[[:space:]]*$/d')
+        command=()
+        while IFS= read -r line; do
+          command+=("$line")
+        done < <(printf '%s\n' "$COMMAND" | sed '/^[[:space:]]*$/d')
         report="$RUNNER_TEMP/lsp-touchstone-report.json"
         case "$MODE" in
           client)
             args=(check check-client --record-file "$RECORD_FILE")
             if [ "$PROBE" = "true" ]; then
               args+=(--probe-undeclared-requests)
+            fi
+            if [ -n "$TIMEOUT_SECONDS" ]; then
+              args+=(--timeout-seconds "$TIMEOUT_SECONDS")
             fi
             args+=(--client-command-args "${command[@]}")
             ;;
@@ -82,6 +122,9 @@ runs:
             while IFS= read -r file; do
               [ -n "$file" ] && args+=(--open-file "$file")
             done <<< "$OPEN_FILES"
+            if [ -n "$TIMEOUT_SECONDS" ]; then
+              args+=(--timeout-seconds "$TIMEOUT_SECONDS")
+            fi
             args+=(--server-command-args "${command[@]}")
             ;;
           *)

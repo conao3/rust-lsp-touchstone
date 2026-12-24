@@ -13,17 +13,21 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::framing::{FrameReader, FramingError};
+use crate::framing::{FrameReader, FramingError, Limits};
 use crate::jsonrpc::Kind;
 pub use crate::monitor::{Direction, Event, LoggedMessage, SessionInfo, SessionState};
 use crate::monitor::{EndedBy, Monitor};
 
 const KILL_GRACE: Duration = Duration::from_millis(200);
+/// A longer stderr line is logged in parts of this many bytes.
+const STDERR_LINE_BYTES: usize = 64 * 1024;
 const KILL_POLL: Duration = Duration::from_millis(10);
 
 pub struct SessionOptions {
     pub command: Vec<String>,
     pub auto_respond: bool,
+    /// The limits on the frames the server sends.
+    pub limits: Limits,
 }
 
 struct WriteJob {
@@ -40,6 +44,7 @@ enum ChildState {
 struct SessionInner {
     monitor: Arc<Monitor>,
     auto_respond: bool,
+    limits: Limits,
     child: Mutex<ChildState>,
     tx: Mutex<Option<mpsc::Sender<WriteJob>>>,
     next_request_id: AtomicI64,
@@ -144,24 +149,44 @@ pub fn spawn(command: &[String]) -> io::Result<Child> {
         .spawn()
 }
 
-/// Logs each line of a server's stderr; `echo` also copies it to this process's stderr.
+/// Logs each line of a server's stderr, a line over [`STDERR_LINE_BYTES`] in parts; `echo` also
+/// copies it to this process's stderr.
 pub fn read_stderr(monitor: &Monitor, stderr: impl Read, echo: bool) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
+    let mut continued = false;
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                if echo {
-                    let _ = io::stderr().write_all(&line);
-                }
-                let text = String::from_utf8_lossy(&line)
-                    .trim_end_matches(['\r', '\n'])
-                    .to_string();
-                monitor.observe_stderr(text);
-            }
+        let carried = line.len();
+        let read = (&mut reader)
+            .take((STDERR_LINE_BYTES - carried) as u64)
+            .read_until(b'\n', &mut line);
+        let ended = !matches!(read, Ok(n) if n > 0);
+        if ended && line.is_empty() {
+            return;
         }
+        if echo {
+            let _ = io::stderr().write_all(&line[carried..]);
+        }
+        let complete = ended || line.ends_with(b"\n");
+        // Do not split a character between two parts.
+        let rest = match std::str::from_utf8(&line) {
+            Err(err) if !complete && err.error_len().is_none() => line.split_off(err.valid_up_to()),
+            _ => Vec::new(),
+        };
+        let text = String::from_utf8_lossy(&line);
+        let text = if complete {
+            text.trim_end_matches(['\r', '\n'])
+        } else {
+            &text
+        };
+        if !(continued && text.is_empty()) {
+            monitor.observe_stderr(text.to_string());
+        }
+        if ended {
+            return;
+        }
+        continued = !complete;
+        line = rest;
     }
 }
 
@@ -280,7 +305,7 @@ impl SessionInner {
     }
 
     fn read_server(&self, stdout: impl Read) {
-        let mut reader = FrameReader::new(BufReader::new(stdout));
+        let mut reader = FrameReader::with_limits(BufReader::new(stdout), self.limits);
         loop {
             match reader.read_frame() {
                 Ok(Some(frame)) => {
@@ -400,6 +425,7 @@ impl Session {
         let inner = Arc::new(SessionInner {
             monitor,
             auto_respond: options.auto_respond,
+            limits: options.limits,
             child: Mutex::new(ChildState::Running(child)),
             tx: Mutex::new(Some(tx)),
             next_request_id: AtomicI64::new(1),
@@ -521,6 +547,7 @@ mod tests {
             SessionOptions {
                 command: vec!["sh".to_string(), "-c".to_string(), script],
                 auto_respond: true,
+                limits: Limits::default(),
             },
             events,
             None,
@@ -607,6 +634,22 @@ mod tests {
         assert_eq!(session.info().state, SessionState::Exited);
     }
 
+    #[test]
+    fn a_long_stderr_line_is_logged_in_parts() {
+        let (events, _) = broadcast::channel(16);
+        let monitor = Monitor::new(1, vec![], false, events, None);
+        let long = format!("x{}", "é".repeat(STDERR_LINE_BYTES / 2));
+        let exact = "y".repeat(STDERR_LINE_BYTES);
+        let input = format!("short\r\n\n{long}\n{exact}\nlast");
+        read_stderr(&monitor, input.as_bytes(), false);
+        let lines: Vec<String> = monitor.messages(None).into_iter().map(|m| m.body).collect();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[..2], ["short", ""]);
+        assert_eq!(lines[2].len(), STDERR_LINE_BYTES - 1);
+        assert_eq!(format!("{}{}", lines[2], lines[3]), long);
+        assert_eq!(lines[4..], [exact.as_str(), "last"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_reaps_child_and_grandchild_processes() {
@@ -626,6 +669,7 @@ mod tests {
             SessionOptions {
                 command: vec!["sh".to_string(), "-c".to_string(), script],
                 auto_respond: false,
+                limits: Limits::default(),
             },
             events,
             None,
@@ -649,8 +693,9 @@ mod tests {
         session.kill().unwrap();
         assert_eq!(session.info().state, SessionState::Exited);
 
+        // A killed process is there until its new parent, PID 1, reaps it; some reap in intervals.
         let mut gone = false;
-        for _ in 0..100 {
+        for _ in 0..500 {
             if unsafe { libc::kill(grandchild, 0) } != 0 {
                 gone = true;
                 break;
@@ -677,6 +722,7 @@ mod tests {
             SessionOptions {
                 command: vec!["sh".to_string(), "-c".to_string(), script.to_string()],
                 auto_respond: true,
+                limits: Limits::default(),
             },
             events,
             None,

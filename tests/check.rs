@@ -339,6 +339,114 @@ fn a_server_that_exits_early_is_scored() {
 }
 
 #[test]
+fn a_client_that_does_not_exit_is_scored_at_its_timeout() {
+    let dir = scratch("timeout");
+    let record = dir.join("client.ndjson");
+    let check = |script: &str| {
+        Command::new(BIN)
+            .args(["check", "check-client", "--timeout-seconds", "1"])
+            .args(["--record-file", record.to_str().unwrap()])
+            .args(["--client-command-args", "sh", "-c", script])
+            .output()
+            .unwrap()
+    };
+    // The strict server records its first messages, then the client hangs.
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#;
+    let script = format!(
+        "{{ printf 'Content-Length: {}\\r\\n\\r\\n%s' '{body}'; sleep 60; }} | '{BIN}' server run-server",
+        body.len()
+    );
+    let output = check(&script);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(255), "{report:#}");
+    assert_eq!(report["TimedOut"], true);
+    assert!(report["CommandExitCode"].is_null());
+    assert_eq!(report["Errors"], 0, "{report:#}");
+    assert!(report["Sessions"][0]["Messages"].as_u64().unwrap() >= 2);
+
+    let output = check("sleep 60");
+    assert_eq!(output.status.code(), Some(255));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("was stopped after 1 seconds without a session"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_frames_takes_a_file_url_and_a_content_limit() {
+    let dir = scratch("frames");
+    let stream = dir.join("stream.bin");
+    fs::write(&stream, "Content-Length: 5\r\n\r\n[1,2]").unwrap();
+    let url = format!("file://{}", stream.display());
+    let (code, result) = run(&["framing", "check-frames", "--input-file", &url]);
+    assert_eq!(code, Some(0), "{result:#}");
+    let (code, result) = run(&[
+        "framing",
+        "check-frames",
+        "--no-debug",
+        "--max-content-bytes",
+        "4",
+        "--input-file",
+        &url,
+    ]);
+    assert_eq!(code, Some(254), "{result:#}");
+    assert_eq!(result["Fatal"]["Code"], "framing/content-too-large");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The methods of the requests `run-server` sends to a client that declared nothing.
+fn probes(options: &[&str]) -> Vec<String> {
+    let mut child = Command::new(BIN)
+        .args(["server", "run-server"])
+        .args(options)
+        .env("LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS", "true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for body in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+    ] {
+        lsp_touchstone::session::write_frame(&mut stdin, body.as_bytes()).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.stdout.is_empty(), "{output:?}");
+    let mut reader = lsp_touchstone::framing::FrameReader::new(output.stdout.as_slice());
+    let mut methods = Vec::new();
+    while let Some(frame) = reader.read_frame().unwrap() {
+        let message: Value = serde_json::from_slice(&frame.body).unwrap();
+        if message.get("id").is_some()
+            && let Some(method) = message["method"].as_str()
+        {
+            methods.push(method.to_string());
+        }
+    }
+    methods
+}
+
+#[test]
+fn a_no_option_overrides_the_environment_variable() {
+    let register = "client/registerCapability".to_string();
+    assert!(probes(&[]).contains(&register));
+    assert_eq!(
+        probes(&["--no-probe-undeclared-requests"]),
+        Vec::<String>::new()
+    );
+    assert!(
+        probes(&[
+            "--no-probe-undeclared-requests",
+            "--probe-undeclared-requests"
+        ])
+        .contains(&register)
+    );
+}
+
+#[test]
 fn check_frames_reads_piped_stdin_for_dev_stdin() {
     let mut child = Command::new(BIN)
         .args(["framing", "check-frames", "--input-file", "/dev/stdin"])

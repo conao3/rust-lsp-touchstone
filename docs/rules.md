@@ -5,7 +5,7 @@ forbids. A **warning** is a behavior the specification allows or leaves open but
 implementations read differently; its row says which reading lsp-touchstone takes.
 
 The specification is LSP 3.18 (`spec/metaModel.json`) and JSON-RPC 2.0. A test fails when a code
-used in `src/` is missing here or a code here is no longer used.
+of `src/codes.rs` is missing here or a code here is no longer in it.
 
 ## Framing
 
@@ -29,6 +29,9 @@ The base protocol: a header part of `Name: value\r\n` fields ended by `\r\n`, th
 | `framing/content-not-json` | error | The content is exactly one JSON value of `Content-Length` bytes (a byte count, not a character count). |
 | `framing/unexpected-eof-in-header` | error | The stream does not end inside a header part. |
 | `framing/unexpected-eof-in-body` | error | The stream does not end inside the content. |
+| `framing/header-line-too-long` | error | A header line has at most 16 KiB. This and the next two limits are lsp-touchstone's own, not the specification's: past one the stream is not read further. |
+| `framing/too-many-header-lines` | error | A header part has at most 64 fields. |
+| `framing/content-too-large` | error | The content has at most 256 MiB, or `--max-content-bytes`. A stream that ends before the limit gets `framing/unexpected-eof-in-body`, however large its `Content-Length` is. |
 
 ## JSON-RPC
 
@@ -120,7 +123,8 @@ lsp-touchstone keeps the text of every open document as the server should see it
 
 Every range in diagnostics, in `workspace/applyEdit` and in results of requests on a document is
 checked against the open document it refers to, when the document has not changed since the
-request.
+request. The contents of `data` and of a command's `arguments` are the server's own values
+(`LSPAny`) and are not read as positions.
 
 | Code | Severity | Rule |
 |---|---|---|
@@ -139,12 +143,14 @@ request.
 ## Progress
 
 The token states follow `src/progress.rs`, proved in Lean: `begin`, any number of `report`s, then
-`end`, and nothing after `end`.
+`end`, and nothing after `end`. The value of a work done progress is checked against
+`WorkDoneProgressBegin`, `WorkDoneProgressReport` or `WorkDoneProgressEnd`, and a partial result
+against the `partialResult` type of its request, with the codes of [Types](#types).
 
 | Code | Severity | Rule |
 |---|---|---|
-| `progress/unknown-token` | error | Progress uses a token created by `window/workDoneProgress/create` or given in a request. A token whose creation failed must not be used. |
-| `progress/token-already-exists` | error | A created token is not created again while in use. |
+| `progress/unknown-token` | error | Progress uses a token created by `window/workDoneProgress/create`, or given in a request that has no response yet. A token whose creation failed must not be used. |
+| `progress/token-already-exists` | error | A token in use is neither created again nor given in another request. One request may give the same token as `workDoneToken` and `partialResultToken`. |
 | `progress/before-create-response` | warning | Progress waits for the client to answer `window/workDoneProgress/create`; if the answer is an error, progress already sent broke the rule. |
 | `progress/unknown-kind` | error | The value's kind is `begin`, `report` or `end`. |
 | `progress/out-of-order` | error | A token goes through `begin`, `report`*, `end` once. |

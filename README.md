@@ -24,8 +24,27 @@
 
 # lsp-touchstone
 
-A touchstone for the Language Server Protocol: a strict client, a strict server and a checking
-proxy for testing LSP implementations against the specification.
+An editor that never answers a request, a server that returns positions in the wrong encoding: LSP
+mistakes like these surface as a hang or a misplaced edit, far from the message that broke the
+specification, and only with the counterpart that happens to be strict. lsp-touchstone plays that
+strict counterpart and names the message and the rule.
+
+One command scores a client that starts `lsp-touchstone server run-server` as its language server:
+
+```console
+$ lsp-touchstone --output table check check-client --record-file client.ndjson --client-command-args opencode debug lsp document-symbols "file://$PWD/sample.tch"
+client: 2 errors, 3 warnings in 1 session (record: client.ndjson)
+
+| Code                              | Severity                                      | Count | First message                                                                                                   |
+|-----------------------------------|-----------------------------------------------|-------|-----------------------------------------------------------------------------------------------------------------|
+| jsonrpc/request-never-answered    | error                                         | 1     | workspace/configuration (id 3) got no response before the session ended                                         |
+| lifecycle/shutdown-not-sent       | warning                                       | 1     | the session ended before the client sent shutdown                                                               |
+| types/unknown-property            | warning                                       | 2     | /params/capabilities/textDocument/synchronization/didOpen: the specification defines no property "didOpen" here |
+| capability/server-did-not-declare | error for requests, warning for notifications | 1     | the server declared neither documentSymbolProvider nor a dynamic registration of textDocument/documentSymbol    |
+```
+
+That is opencode 1.19.6 with the configuration in [tests/agents/](tests/agents/); the exit code is
+254. `check check-server` scores a language server the same way.
 
 The name comes from a touchstone, a stone used to test the purity of gold, reflecting its role
 as a strict reference for checking LSP implementations.
@@ -78,7 +97,7 @@ $ nix build github:conao3/rust-lsp-touchstone
 
 ```console
 $ lsp-touchstone client start-web-ui --port 4317 --record-file session.ndjson
-{"Url":"http://127.0.0.1:4317/"}
+{"Url":"http://127.0.0.1:4317/?token=9f2c..."}
 ```
 
 Open the URL, enter the command of a language server (`rust-analyzer`) and press Start. You can
@@ -102,10 +121,17 @@ It forwards the content of a frame unchanged, with a fresh `Content-Length` head
 
 Findings on frames the proxy can still forward do not change the language server's exit status.
 The proxy exits with 254 when it cannot recover the framing (for example, when length headers
-disagree), or 255 on transport I/O failure. Once a stream closes or the server exits, the proxy
-gives the remaining transport up to five seconds to finish. If it does not finish, the proxy
+disagree), or 255 on transport I/O failure. A server ended by a signal gives 128 plus the signal. A
+server's own exit code passes through, 254 included; only a framing violation also prints
+`lsp-touchstone: the framing from ... cannot be read further` to stderr. Once a stream closes or
+the server exits, the proxy gives the remaining transport five seconds to finish, or
+`--shutdown-grace-seconds`. If it does not finish, the proxy
 reports a timeout and stops the child. For a conformance score, run `check check-record` on the
 proxy's record.
+
+The proxy keeps no message in memory beyond those its checks still need. With `--web-ui-port` it
+keeps the newest 20,000 messages, up to 64 MiB of content, for the page. The record file gets every
+message.
 
 ### The strict server
 
@@ -135,7 +161,10 @@ so the client's configuration needs no path. The client's standard output goes t
 `--probe-undeclared-requests` the strict server also sends `window/workDoneProgress/create`,
 `client/registerCapability` and `workspace/configuration` to a client that did not declare them,
 to see whether the client answers every request (`LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS`
-carries the switch to the server). `check-server` drives a language server with the strict client: `initialize`, `didOpen` of each
+carries the switch to the server, and `--no-probe-undeclared-requests` on the server overrides it).
+A client still running after `--timeout-seconds` (120) is ended and the sessions so far are scored;
+the report then has `"TimedOut": true`, and the exit code is 255 unless a finding makes it 254.
+`check-server` drives a language server with the strict client: `initialize`, `didOpen` of each
 `--open-file`, `documentSymbol` and `hover` when the server declares them, `shutdown` and `exit`.
 `check-record` scores a record written by any mode; `--target client|server|both` (`both`)
 chooses the side whose findings count.
@@ -175,16 +204,20 @@ The action builds lsp-touchstone with Nix, runs `check check-client` (`mode: cli
 `check check-server` (`mode: server`), writes the table to the job summary and annotates each
 finding. `command` takes one argument per line. Inputs: `record-file`
 (`lsp-touchstone.ndjson`), `open-files`, `language-id`, `probe-undeclared-requests` (`false`,
-`mode: client` only), `fail-on-error` (`true`) and `install-nix` (`true`). Outputs: `errors`, `warnings`, `record-file` and `report-file` (the JSON report).
+`mode: client` only), `timeout-seconds`, `fail-on-error` (`true`), `install-nix` (`true`) and
+`version`, which downloads the binary of that release in place of the Nix build. Outputs: `errors`, `warnings`, `record-file` and `report-file` (the JSON report).
 [.github/workflows/action.yml](.github/workflows/action.yml) runs it on the strict server and on
 opencode.
 
 ### The web UI
 
 The page talks to a GraphQL API at `/api/graphql` ([schema.graphql](schema.graphql)).
-Subscriptions use the `graphql-transport-ws` protocol. The server listens on 127.0.0.1 only and
-refuses requests whose `Host` or `Origin` is not its own, so other pages in the browser cannot
-start processes through it. `--record-file` appends each message as one JSON line.
+Subscriptions use the `graphql-transport-ws` protocol. The API starts any command, so whoever can
+use it can do what you can. The server therefore listens on 127.0.0.1 only, refuses requests whose
+`Host` or `Origin` is not its own, and needs the token in the URL it prints, which is new for each
+start: `Authorization: Bearer <token>` for queries and mutations, `{"token": "<token>"}` as the
+`connection_init` payload for subscriptions. Treat the URL as a password. `openFile` opens files
+inside the working directory only. `--record-file` appends each message as one JSON line.
 
 ### Recorded streams
 
@@ -194,7 +227,16 @@ $ lsp-touchstone --output table framing check-frames --input-file /dev/stdin < r
 ```
 
 `check-frames` reads one direction of a recorded stream and reports the findings of each frame.
-`--output` takes `json` (default), `text` or `table`.
+`--input-file` also takes the `file://<path>` form. `--output` takes `json` (default), `text` or
+`table`.
+
+### Limits
+
+A header line has at most 16 KiB, a header part at most 64 fields, and the content of a frame at
+most 256 MiB. `--max-content-bytes` (or `LSP_TOUCHSTONE_MAX_CONTENT_BYTES`) changes the last one in
+every mode. A frame over a limit ends the stream with an error of its own
+([docs/rules.md](docs/rules.md#framing)). A line of a server's stderr over 64 KiB is logged in
+parts.
 
 ### Exit codes
 
@@ -203,7 +245,7 @@ $ lsp-touchstone --output table framing check-frames --input-file /dev/stdin < r
 | 0 | No error found |
 | 252 | Usage error |
 | 254 | The input violates the specification |
-| 255 | Any other failure |
+| 255 | Any other failure, a client stopped at its timeout included |
 
 ## Development
 
@@ -212,7 +254,9 @@ After editing a `lean!` block, run `nix develop --command make sync`
 Cargo builds from the committed Rust cache without Lean. Both `make check` and `make audit`
 regenerate the local Lake workspace.
 
-CI runs `make check`. After Lake builds the proofs with `--wfail`,
+CI runs `make check` and `nix build` on Linux and macOS, and `make check-ui` on Linux. The Audit
+workflow runs `make audit` weekly and when a proof changes, and the Editors workflow runs
+`make check-editors` on demand. After Lake builds the proofs with `--wfail`,
 [Leankeel](https://github.com/conao3/rust-leankeel) checks `.leanfran/rust/workspace/LeanRustGen/Embed`
 using [leankeel.toml](leankeel.toml). It rejects `sorry`, custom axioms, dependencies on
 nonstandard axioms, unsafe declarations, external declarations and `implemented_by`.
@@ -229,8 +273,8 @@ consistency checks and `cargo test`. `make audit` builds the `audit/` Lake packa
 [leanassay](https://github.com/conao3/lean-leanassay) to check that the theorems reject broken
 implementations of every generated function called from Rust, with warnings treated as errors; run it after
 changing one of these functions or its theorems.
-`make check-editors` runs eglot,
-lsp-mode, Neovim, Helix and VS Code (VSCodium) in the `editors` dev shell, against the strict
+`make check-ui` drives the web UI in Chromium ([tests/ui/](tests/ui/)).
+`make check-editors` runs eglot, lsp-mode, Neovim, Helix and VS Code (VSCodium) in the `editors` dev shell, against the strict
 server and against rust-analyzer behind the proxy, and prints the findings of each session.
 
 ## Release
@@ -242,8 +286,9 @@ publish a patch release from `master` with GitHub CLI.
 gh workflow run release.yml --repo conao3/rust-lsp-touchstone --ref master -f version_bump=patch
 ```
 
-Use `minor` or `major` for larger version bumps. The workflow updates Cargo and Nix,
-pushes the commit and annotated tag together, publishes the crate and creates a GitHub Release.
+Use `minor` or `major` for larger version bumps. The workflow updates Cargo and Nix, builds the
+Nix package and checks its version, pushes the commit and annotated tag together, publishes the
+crate and creates a GitHub Release with binaries for Linux (x86-64) and macOS (arm64).
 
 ## License
 

@@ -42,6 +42,7 @@ fn the_strict_client_and_the_strict_server_agree() {
                 "run-server".to_string(),
             ],
             auto_respond: true,
+            limits: lsp_touchstone::framing::Limits::default(),
         },
         events,
         None,

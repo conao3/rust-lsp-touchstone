@@ -10,9 +10,11 @@ proxy, a strict client and a strict server sharing one set of rules.
 - `src/finding.rs`: a finding (severity, code, message, byte offset).
 - `src/framing.rs`: the base protocol framing reader and its checks.
 - `src/jsonrpc.rs`: classifying a message as a request, response or notification, with its checks.
-- `src/monitor.rs`: the message log of one session and every check on it: pairing, lifecycle,
-  types, capabilities, the mirror of open documents, positions from the server, cancellation and
-  progress. Every mode sends every message it reads or writes through `Monitor::observe` before
+- `src/codes.rs`: the constants of every finding code. No other module spells a code out.
+- `src/monitor/`: the message log of one session and every check on it. `mod.rs` has the log, its
+  retention limits, pairing and cancellation; `lifecycle.rs`, `capability.rs` (types and
+  capabilities), `sync.rs` (the mirror of open documents and positions from the server) and
+  `progress.rs` have the checks of their area; `record.rs` writes the record. Every mode sends every message it reads or writes through `Monitor::observe` before
   forwarding it, so a response is never logged before its request.
 - `src/model.rs`: the embedded meta model, its message definitions and capability bindings, and
   the type validator.
@@ -23,7 +25,8 @@ proxy, a strict client and a strict server sharing one set of rules.
   server requests.
 - `src/proxy.rs`: the checking proxy (`proxy run-proxy`).
 - `src/server.rs`: the strict server (`server run-server`) and its scenario.
-- `src/web.rs`: the GraphQL API (async-graphql on axum) and the Host and Origin check.
+- `src/web.rs`: the GraphQL API (async-graphql on axum), the token in the page's URL and the Host
+  and Origin check.
   `schema.graphql` is its committed SDL; a test fails when it is stale
   (`cargo run -- client print-graphql-schema > schema.graphql`).
 - `ui/index.html`: the single-page UI, embedded into the binary. Plain JavaScript; it speaks
@@ -32,6 +35,7 @@ proxy, a strict client and a strict server sharing one set of rules.
   encodings. The resolution and its theorems are Lean in a `lean!` block.
 - `spec/metaModel.json`: the machine-readable specification (source commit in `spec/README.md`).
 - `docs/rules.md`: every finding code with its rule; `tests/rules.rs` keeps it in step with `src/`.
+- `tests/ui/`: the Playwright test of the web UI behind `make check-ui`.
 - `docs/editors.md` and `tests/editors/`: the editor configurations and the scripts behind
   `make check-editors` (eglot, lsp-mode, Neovim, Helix through tmux keystrokes, VS Code through
   VSCodium, `xvfb-run` and `@vscode/test-electron`). The editors live in the `editors` dev shell
@@ -55,7 +59,7 @@ proxy, a strict client and a strict server sharing one set of rules.
 
 - Finding codes are `<area>/<kebab-case>` (`framing/missing-content-length`) and stay stable
   once released.
-- A new finding code goes into `docs/rules.md` with its rule in the same commit.
+- A new finding code goes into `src/codes.rs` and into `docs/rules.md` with its rule in the same commit.
 - A behavior the specification forbids is an `error`. A behavior the specification allows but
   that implementations read differently is a `warning`.
 - Types, methods, directions and capability bindings come from `spec/metaModel.json`.
@@ -113,8 +117,8 @@ The progress theorems are:
 [leanassay](https://github.com/conao3/lean-leanassay). Its three modules import each generated
 `proved` namespace separately. The audit covers all four generated functions called from
 Rust; every additional generated entry point needs useful theorems and an `#assay` line.
-`make audit` (`lake -d audit build --wfail`) runs on the developer's machine after a change to a
-generated function or a theorem. It rejects missing theorems, holes, vacuous hypotheses and functions
+`make audit` (`lake -d audit build --wfail`) runs in `.github/workflows/audit.yml` weekly and when a
+`lean!` block, the cache or `audit/` changes. It rejects missing theorems, holes, vacuous hypotheses and functions
 whose theorems reject zero mutants. Equivalence describes the inputs tried by the audit.
 The position audit builds strings from Leanassay's Unicode character generator, covering every
 UTF-8 and UTF-16 width, and derives `Inhabited Resolution` locally to enable its default-value
@@ -149,6 +153,6 @@ all Rust tests. Both `make check` and `make audit` start with `make sync`
 
 After changing a check, run `make check-editors` and update the results in `docs/editors.md`.
 
-UI changes are checked in a browser: start `client start-web-ui`, start `rust-analyzer`, send
-`initialize`, `initialized` and a `didOpen`, reload the page, stop the server, and confirm the
-browser console has no messages.
+After a UI change, run `make check-ui`: it starts the strict server from the page, sends
+`initialize`, `initialized` and a `didOpen`, reloads the page, stops the server, and fails when the
+browser console has a message.

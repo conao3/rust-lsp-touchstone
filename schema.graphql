@@ -10,6 +10,10 @@ type Environment {
 	"""
 	mode: UiMode!
 	"""
+	The version of lsp-touchstone.
+	"""
+	version: String!
+	"""
 	The directory lsp-touchstone runs in, as an absolute path.
 	"""
 	workingDirectory: String!
@@ -86,7 +90,7 @@ type MutationRoot {
 	sendRaw(body: String!): Message!
 	"""
 	Sends `textDocument/didOpen` with the contents of a file. `path` is relative to the
-	working directory unless it is absolute.
+	working directory unless it is absolute, and names a file inside it.
 	"""
 	openFile(path: String!, languageId: String!): Message!
 }
@@ -98,9 +102,10 @@ type QueryRoot {
 	"""
 	session: SessionInfo
 	"""
-	The messages of the current session, after `afterSeq` when it is given.
+	The messages of the current session in order, after `afterSeq` and at most `limit` of them
+	when they are given. A proxy keeps the newest messages only.
 	"""
-	messages(afterSeq: Int): [Message!]!
+	messages(afterSeq: Int, limit: Int): [Message!]!
 }
 
 type SessionInfo {

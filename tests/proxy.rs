@@ -10,15 +10,14 @@ use serde_json::Value;
 const BIN: &str = env!("CARGO_BIN_EXE_lsp-touchstone");
 
 fn proxy(script: &str) -> Child {
+    proxy_with(&[], script)
+}
+
+fn proxy_with(options: &[&str], script: &str) -> Child {
     Command::new(BIN)
-        .args([
-            "proxy",
-            "run-proxy",
-            "--server-command-args",
-            "sh",
-            "-c",
-            script,
-        ])
+        .args(["proxy", "run-proxy"])
+        .args(options)
+        .args(["--server-command-args", "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -67,6 +66,46 @@ fn fatal_server_framing_stops_a_server_still_waiting_for_input() {
     let output = finish(child);
     assert_eq!(output.status.code(), Some(254), "{output:?}");
     drop(editor);
+}
+
+#[test]
+fn a_server_ended_by_a_signal_gives_128_plus_the_signal() {
+    let mut child = proxy("kill -9 $$");
+    let editor = child.stdin.take().unwrap();
+    let output = finish(child);
+    assert_eq!(output.status.code(), Some(128 + 9), "{output:?}");
+    drop(editor);
+}
+
+#[test]
+fn only_a_framing_violation_explains_a_254_on_stderr() {
+    let marker =
+        "lsp-touchstone: the framing from Server cannot be read further: framing/content-too-large";
+    let child = proxy("exit 254");
+    let output = finish(child);
+    assert_eq!(output.status.code(), Some(254), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let mut child = proxy_with(
+        &["--max-content-bytes", "4"],
+        "printf 'Content-Length: 5\\r\\n\\r\\n12345'; exec cat >/dev/null",
+    );
+    let editor = child.stdin.take().unwrap();
+    let output = finish(child);
+    assert_eq!(output.status.code(), Some(254), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with(marker), "{stderr}");
+    drop(editor);
+}
+
+#[test]
+fn the_shutdown_grace_can_be_shortened() {
+    let mut child = proxy_with(&["--shutdown-grace-seconds", "0"], "exec sleep 60");
+    let started = Instant::now();
+    drop(child.stdin.take());
+    let output = finish(child);
+    assert_eq!(output.status.code(), Some(255), "{output:?}");
+    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 #[test]

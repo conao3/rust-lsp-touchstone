@@ -5,9 +5,10 @@ use std::io::{self, BufRead, Read};
 
 use serde::Serialize;
 
+use crate::codes;
 use crate::finding::{Finding, Severity};
 
-pub(crate) const INVALID_UTF8: &str = "framing/content-not-utf8";
+pub(crate) const INVALID_UTF8: &str = codes::FRAMING_CONTENT_NOT_UTF8;
 
 const DEFAULT_MIME: &str = "application/vscode-jsonrpc";
 
@@ -33,14 +34,44 @@ impl From<io::Error> for FramingError {
     }
 }
 
+/// How much one frame may take. Past a limit the stream cannot be read further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes of one header line, with its terminator.
+    pub header_line_bytes: usize,
+    /// The most fields of one header part.
+    pub header_lines: usize,
+    /// The largest `Content-Length`.
+    pub content_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            header_line_bytes: 16 * 1024,
+            header_lines: 64,
+            content_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
 pub struct FrameReader<R> {
     inner: R,
     offset: u64,
+    limits: Limits,
 }
 
 impl<R: BufRead> FrameReader<R> {
     pub fn new(inner: R) -> Self {
-        FrameReader { inner, offset: 0 }
+        Self::with_limits(inner, Limits::default())
+    }
+
+    pub fn with_limits(inner: R, limits: Limits) -> Self {
+        FrameReader {
+            inner,
+            offset: 0,
+            limits,
+        }
     }
 
     pub fn read_frame(&mut self) -> Result<Option<Frame>, FramingError> {
@@ -48,30 +79,43 @@ impl<R: BufRead> FrameReader<R> {
         let mut findings = Vec::new();
         let mut content_length: Option<usize> = None;
         let mut content_type_seen = false;
-        let mut first = true;
+        let mut lines = 0usize;
 
         loop {
             let line_offset = self.offset;
             let mut line = Vec::new();
-            let n = self.inner.read_until(b'\n', &mut line)?;
+            let n = (&mut self.inner)
+                .take(self.limits.header_line_bytes as u64 + 1)
+                .read_until(b'\n', &mut line)?;
             self.offset += n as u64;
             if n == 0 {
-                if first {
+                if lines == 0 {
                     return Ok(None);
                 }
                 return Err(FramingError::Fatal(Finding::new(
                     Severity::Error,
-                    "framing/unexpected-eof-in-header",
+                    codes::FRAMING_UNEXPECTED_EOF_IN_HEADER,
                     "the stream ended inside a header part",
                     line_offset,
                 )));
             }
-            first = false;
+            if n > self.limits.header_line_bytes {
+                return Err(FramingError::Fatal(Finding::new(
+                    Severity::Error,
+                    codes::FRAMING_HEADER_LINE_TOO_LONG,
+                    format!(
+                        "a header line is longer than {} bytes",
+                        self.limits.header_line_bytes
+                    ),
+                    line_offset,
+                )));
+            }
+            lines += 1;
 
             if line.last() != Some(&b'\n') {
                 return Err(FramingError::Fatal(Finding::new(
                     Severity::Error,
-                    "framing/unexpected-eof-in-header",
+                    codes::FRAMING_UNEXPECTED_EOF_IN_HEADER,
                     "the stream ended inside a header field",
                     line_offset,
                 )));
@@ -82,7 +126,7 @@ impl<R: BufRead> FrameReader<R> {
             } else {
                 findings.push(Finding::new(
                     Severity::Error,
-                    "framing/header-line-terminator",
+                    codes::FRAMING_HEADER_LINE_TERMINATOR,
                     "a header line must end with \\r\\n, not a bare \\n",
                     line_offset,
                 ));
@@ -91,11 +135,22 @@ impl<R: BufRead> FrameReader<R> {
             if line.is_empty() {
                 break;
             }
+            if lines > self.limits.header_lines {
+                return Err(FramingError::Fatal(Finding::new(
+                    Severity::Error,
+                    codes::FRAMING_TOO_MANY_HEADER_LINES,
+                    format!(
+                        "the header part has more than {} fields",
+                        self.limits.header_lines
+                    ),
+                    line_offset,
+                )));
+            }
 
             if !line.is_ascii() {
                 findings.push(Finding::new(
                     Severity::Error,
-                    "framing/header-not-ascii",
+                    codes::FRAMING_HEADER_NOT_ASCII,
                     "the header part must be ASCII",
                     line_offset,
                 ));
@@ -104,7 +159,7 @@ impl<R: BufRead> FrameReader<R> {
             let Some((name, value)) = text.split_once(": ") else {
                 findings.push(Finding::new(
                     Severity::Error,
-                    "framing/header-field-separator",
+                    codes::FRAMING_HEADER_FIELD_SEPARATOR,
                     format!("the header field {text:?} must separate name and value with ': '"),
                     line_offset,
                 ));
@@ -115,7 +170,7 @@ impl<R: BufRead> FrameReader<R> {
                 if content_length.is_some() {
                     findings.push(Finding::new(
                         Severity::Error,
-                        "framing/duplicate-content-length",
+                        codes::FRAMING_DUPLICATE_CONTENT_LENGTH,
                         "the header part has more than one Content-Length field",
                         line_offset,
                     ));
@@ -123,7 +178,7 @@ impl<R: BufRead> FrameReader<R> {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     findings.push(Finding::new(
                         Severity::Error,
-                        "framing/content-length-not-a-number",
+                        codes::FRAMING_CONTENT_LENGTH_NOT_A_NUMBER,
                         format!("Content-Length {value:?} is not a decimal number"),
                         line_offset,
                     ));
@@ -137,7 +192,7 @@ impl<R: BufRead> FrameReader<R> {
                     Ok(_) => {
                         return Err(FramingError::Fatal(Finding::new(
                             Severity::Error,
-                            "framing/duplicate-content-length",
+                            codes::FRAMING_DUPLICATE_CONTENT_LENGTH,
                             "conflicting Content-Length fields make the end of the frame ambiguous",
                             line_offset,
                         )));
@@ -145,7 +200,7 @@ impl<R: BufRead> FrameReader<R> {
                     Err(_) => {
                         return Err(FramingError::Fatal(Finding::new(
                             Severity::Error,
-                            "framing/content-length-unreadable",
+                            codes::FRAMING_CONTENT_LENGTH_UNREADABLE,
                             format!("Content-Length {value:?} cannot be read as a length"),
                             line_offset,
                         )));
@@ -155,7 +210,7 @@ impl<R: BufRead> FrameReader<R> {
                 if content_type_seen {
                     findings.push(Finding::new(
                         Severity::Error,
-                        "framing/duplicate-content-type",
+                        codes::FRAMING_DUPLICATE_CONTENT_TYPE,
                         "the header part has more than one Content-Type field",
                         line_offset,
                     ));
@@ -165,7 +220,7 @@ impl<R: BufRead> FrameReader<R> {
             } else {
                 findings.push(Finding::new(
                     Severity::Warning,
-                    "framing/unknown-header-field",
+                    codes::FRAMING_UNKNOWN_HEADER_FIELD,
                     format!("the specification defines no header field named {name:?}"),
                     line_offset,
                 ));
@@ -175,7 +230,7 @@ impl<R: BufRead> FrameReader<R> {
         let Some(content_length) = content_length else {
             return Err(FramingError::Fatal(Finding::new(
                 Severity::Error,
-                "framing/missing-content-length",
+                codes::FRAMING_MISSING_CONTENT_LENGTH,
                 "the header part has no Content-Length field",
                 start,
             )));
@@ -183,13 +238,31 @@ impl<R: BufRead> FrameReader<R> {
 
         let body_offset = self.offset;
         let mut body = Vec::new();
-        (&mut self.inner)
-            .take(content_length as u64)
-            .read_to_end(&mut body)?;
-        if body.len() < content_length {
+        let limit = self.limits.content_bytes;
+        let received = if content_length <= limit {
+            (&mut self.inner)
+                .take(content_length as u64)
+                .read_to_end(&mut body)?
+        } else {
+            // The content is not kept, but a stream that ends before the limit is a truncated one.
+            let received = io::copy(
+                &mut (&mut self.inner).take(limit as u64 + 1),
+                &mut io::sink(),
+            )?;
+            if received > limit as u64 {
+                return Err(FramingError::Fatal(Finding::new(
+                    Severity::Error,
+                    codes::FRAMING_CONTENT_TOO_LARGE,
+                    format!("Content-Length {content_length} is over the limit of {limit} bytes"),
+                    body_offset,
+                )));
+            }
+            received as usize
+        };
+        if received < content_length {
             return Err(FramingError::Fatal(Finding::new(
                 Severity::Error,
-                "framing/unexpected-eof-in-body",
+                codes::FRAMING_UNEXPECTED_EOF_IN_BODY,
                 format!("the stream ended before {content_length} bytes of content"),
                 body_offset,
             )));
@@ -207,7 +280,7 @@ impl<R: BufRead> FrameReader<R> {
                 if let Err(err) = serde_json::from_str::<serde_json::Value>(text) {
                     findings.push(Finding::new(
                         Severity::Error,
-                        "framing/content-not-json",
+                        codes::FRAMING_CONTENT_NOT_JSON,
                         format!(
                             "the content is not one JSON value of exactly Content-Length bytes: {err}"
                         ),
@@ -232,7 +305,7 @@ fn check_content_type(value: &str, offset: u64, findings: &mut Vec<Finding>) {
     if !mime.eq_ignore_ascii_case(DEFAULT_MIME) {
         findings.push(Finding::new(
             Severity::Warning,
-            "framing/content-type-mime",
+            codes::FRAMING_CONTENT_TYPE_MIME,
             format!("Content-Type {mime:?} is not {DEFAULT_MIME:?}"),
             offset,
         ));
@@ -251,14 +324,14 @@ fn check_content_type(value: &str, offset: u64, findings: &mut Vec<Finding>) {
         if charset.eq_ignore_ascii_case("utf8") {
             findings.push(Finding::new(
                 Severity::Warning,
-                "framing/charset-utf8-alias",
+                codes::FRAMING_CHARSET_UTF8_ALIAS,
                 "charset \"utf8\" is accepted for backwards compatibility; the specification uses \"utf-8\"",
                 offset,
             ));
         } else {
             findings.push(Finding::new(
                 Severity::Error,
-                "framing/charset-unsupported",
+                codes::FRAMING_CHARSET_UNSUPPORTED,
                 format!("charset {charset:?} is not supported; only \"utf-8\" is"),
                 offset,
             ));
@@ -449,6 +522,48 @@ mod tests {
             );
             assert!(frames[1].findings.is_empty());
         }
+    }
+
+    #[test]
+    fn frames_over_a_limit_are_fatal() {
+        let limits = Limits {
+            header_line_bytes: 24,
+            header_lines: 2,
+            content_bytes: 4,
+        };
+        let code = |input: &str| {
+            let mut reader = FrameReader::with_limits(input.as_bytes(), limits);
+            loop {
+                match reader.read_frame() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return None,
+                    Err(err) => return Some(fatal_code(Some(err))),
+                }
+            }
+        };
+        assert_eq!(code("Content-Length: 4\r\n\r\n1234"), None);
+        assert_eq!(code("Content-Length: 000004\r\n\r\n1234"), None);
+        assert_eq!(
+            code("Content-Length: 0000004\r\n\r\n1234"),
+            Some("framing/header-line-too-long")
+        );
+        assert_eq!(code("X-A: 1\r\nContent-Length: 4\r\n\r\n1234"), None);
+        assert_eq!(
+            code("X-A: 1\r\nX-B: 1\r\nContent-Length: 4\r\n\r\n1234"),
+            Some("framing/too-many-header-lines")
+        );
+        assert_eq!(
+            code("Content-Length: 5\r\n\r\n12345"),
+            Some("framing/content-too-large")
+        );
+        assert_eq!(
+            code("Content-Length: 5\r\n\r\n1234"),
+            Some("framing/unexpected-eof-in-body")
+        );
+        assert_eq!(
+            code(&"x".repeat(1000)),
+            Some("framing/header-line-too-long")
+        );
     }
 
     struct Lcg(u64);

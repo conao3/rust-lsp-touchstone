@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,8 +19,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::codes;
 use crate::finding::{Finding, Severity};
 use crate::framing::INVALID_UTF8;
+use crate::framing::Limits;
 use crate::jsonrpc::Kind;
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor, SessionState};
 use crate::session::{
@@ -34,6 +36,9 @@ pub const RECORD_FILE_ENV: &str = "LSP_TOUCHSTONE_RECORD_FILE";
 /// The environment variable that makes `server run-server` send the server-to-client requests
 /// the client did not declare (`--probe-undeclared-requests`).
 pub const PROBE_ENV: &str = "LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS";
+
+/// The environment variable that carries `--max-content-bytes` to `server run-server`.
+pub const MAX_CONTENT_BYTES_ENV: &str = "LSP_TOUCHSTONE_MAX_CONTENT_BYTES";
 
 /// The side a report scores, or the side a finding is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -51,10 +56,10 @@ pub enum Party {
 fn party_of(code: &str, direction: &str) -> Party {
     let from_client = direction == "client-to-server";
     match code {
-        "lifecycle/shutdown-not-sent" | "lifecycle/exit-not-sent" => Party::Client,
-        "lifecycle/server-exited-without-exit" => Party::Server,
-        "jsonrpc/request-never-answered" if from_client => Party::Server,
-        "jsonrpc/request-never-answered" => Party::Client,
+        codes::LIFECYCLE_SHUTDOWN_NOT_SENT | codes::LIFECYCLE_EXIT_NOT_SENT => Party::Client,
+        codes::LIFECYCLE_SERVER_EXITED_WITHOUT_EXIT => Party::Server,
+        codes::JSONRPC_REQUEST_NEVER_ANSWERED if from_client => Party::Server,
+        codes::JSONRPC_REQUEST_NEVER_ANSWERED => Party::Client,
         _ if from_client => Party::Client,
         _ => Party::Server,
     }
@@ -118,6 +123,9 @@ pub struct Report {
     /// The client or server command that was run, if any.
     pub command: Vec<String>,
     pub command_exit_code: Option<i32>,
+    /// Whether the client under test was stopped at its timeout; the report then scores what the
+    /// strict server recorded until then.
+    pub timed_out: bool,
     /// The side under test. `Errors`, `Warnings`, the sessions' counts and the rules count its
     /// findings only; the strict counterpart's go to `CounterpartFindings`.
     pub target: Party,
@@ -375,6 +383,7 @@ pub fn score_record(path: &Path, target: Party) -> io::Result<Report> {
         record_file: path.display().to_string(),
         command: Vec::new(),
         command_exit_code: None,
+        timed_out: false,
         target,
         errors: findings
             .iter()
@@ -397,7 +406,7 @@ fn fresh_record(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)
 }
 
-struct ClientChildGuard(Option<std::process::Child>);
+struct ClientChildGuard(Option<Child>);
 
 impl Drop for ClientChildGuard {
     fn drop(&mut self) {
@@ -407,13 +416,38 @@ impl Drop for ClientChildGuard {
     }
 }
 
+pub struct ClientCheck {
+    pub command: Vec<String>,
+    pub record_file: PathBuf,
+    /// Make the strict server also send the server-to-client requests the client did not declare,
+    /// to see whether the client answers every request.
+    pub probe: bool,
+    /// How long the client may run.
+    pub timeout: Duration,
+    /// The limits on the frames the client sends.
+    pub limits: Limits,
+}
+
+/// Waits until `child` exits, or returns `None` after `timeout`.
+fn wait_timeout(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Runs a client whose language server is `lsp-touchstone server run-server`, then scores the
-/// sessions the strict server recorded. The client's standard output goes to standard error.
-///
-/// With `probe`, the strict server also sends the server-to-client requests the client did not
-/// declare, to see whether the client answers every request.
-pub fn check_client(command: &[String], record_file: &Path, probe: bool) -> io::Result<Report> {
-    let record = fresh_record(record_file)?;
+/// sessions the strict server recorded. The client's standard output goes to standard error. A
+/// client still running at the timeout is ended, and the sessions so far are scored.
+pub fn check_client(options: &ClientCheck) -> io::Result<Report> {
+    let command = &options.command;
+    let record = fresh_record(&options.record_file)?;
     let (program, args) = command
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the command is empty"))?;
@@ -422,26 +456,40 @@ pub fn check_client(command: &[String], record_file: &Path, probe: bool) -> io::
     let child = cmd
         .args(args)
         .env(RECORD_FILE_ENV, &record)
-        .env(PROBE_ENV, if probe { "true" } else { "false" })
+        .env(PROBE_ENV, if options.probe { "true" } else { "false" })
+        .env(
+            MAX_CONTENT_BYTES_ENV,
+            options.limits.content_bytes.to_string(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?))
         .spawn()?;
     let mut guard = ClientChildGuard(Some(child));
     let status = {
         let child = guard.0.as_mut().expect("child is present");
-        let status = child.wait()?;
-        reap_process_group(child);
+        let status = wait_timeout(child, options.timeout)?;
+        if status.is_some() {
+            reap_process_group(child);
+        } else {
+            terminate_child(child)?;
+        }
         status
     };
     guard.0 = None;
     let mut report = score_record(&record, Party::Client).map_err(|err| {
-        invalid(format!(
-            "{err}; the client ({}) did not start lsp-touchstone server run-server, or started it without {RECORD_FILE_ENV}",
-            command.join(" ")
-        ))
+        let reason = if status.is_none() {
+            format!(
+                "was stopped after {} seconds without a session",
+                options.timeout.as_secs()
+            )
+        } else {
+            format!("did not start lsp-touchstone server run-server, or started it without {RECORD_FILE_ENV}")
+        };
+        invalid(format!("{err}; the client ({}) {reason}", command.join(" ")))
     })?;
     report.command = command.to_vec();
-    report.command_exit_code = status.code();
+    report.command_exit_code = status.and_then(|s| s.code());
+    report.timed_out = status.is_none();
     Ok(report)
 }
 
@@ -450,6 +498,8 @@ pub struct ServerCheck {
     pub record_file: PathBuf,
     pub open_files: Vec<PathBuf>,
     pub language_id: String,
+    /// The limits on the frames the server sends.
+    pub limits: Limits,
     /// How long to wait for each round of responses.
     pub timeout: Duration,
     /// How long to keep the session open after the requests are answered, for the server's own
@@ -595,6 +645,7 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
         SessionOptions {
             command: options.command.clone(),
             auto_respond: true,
+            limits: options.limits,
         },
         events,
         Some(Arc::new(Mutex::new(file))),

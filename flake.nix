@@ -36,7 +36,23 @@
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "lsp-touchstone";
             version = "0.1.1";
-            src = pkgs.lib.cleanSource ./.;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./.leanfran/rust/cache
+                ./Cargo.lock
+                ./Cargo.toml
+                ./build.rs
+                ./docs/rules.md
+                ./leanfran.manifest.json
+                ./schema.graphql
+                ./spec
+                ./src
+                ./tests/agents/sample.tch
+                (pkgs.lib.fileset.fileFilter (file: file.hasExt "rs") ./tests)
+                ./ui
+              ];
+            };
             cargoLock.lockFile = ./Cargo.lock;
             meta = {
               description = "A strict LSP client, server and checking proxy for testing Language Server Protocol implementations";

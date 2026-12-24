@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::broadcast;
 
-use crate::framing::{FrameReader, FramingError};
-use crate::monitor::{Direction, EndedBy, Monitor};
+use crate::finding::Finding;
+use crate::framing::{FrameReader, FramingError, Limits};
+use crate::monitor::{Direction, EndedBy, Monitor, Retention};
 use crate::session::{read_stderr, reap_process_group, spawn, terminate_child, write_frame};
 use crate::web::{self, AppState, UiMode};
 
@@ -23,15 +24,24 @@ pub struct ProxyOptions {
     pub command: Vec<String>,
     pub record: Option<File>,
     pub web_ui_port: Option<u16>,
+    /// How long the rest of the transport may take after a stream closed or the server exited.
+    pub shutdown_grace: Duration,
+    /// The limits on the frames of both sides.
+    pub limits: Limits,
 }
 
 const EXIT_VIOLATION: i32 = 254;
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// What the web UI can show after a reload. An editor may keep the proxy running for days, and the
+/// record file has every message.
+const UI_RETENTION: Retention = Retention {
+    max_messages: Some(20_000),
+    max_bytes: Some(64 * 1024 * 1024),
+};
 
 enum ForwardEnd {
     Eof,
-    InvalidFraming,
+    InvalidFraming(Finding),
     Read(io::Error),
     Write(io::Error),
 }
@@ -40,13 +50,14 @@ enum ForwardEnd {
 pub fn run(options: ProxyOptions) -> io::Result<i32> {
     let (events, _) = broadcast::channel(4096);
     let record = options.record.map(|f| Arc::new(Mutex::new(f)));
-    let monitor = Arc::new(Monitor::new(
-        1,
-        options.command.clone(),
-        false,
-        events.clone(),
-        record,
-    ));
+    let retention = if options.web_ui_port.is_some() {
+        UI_RETENTION
+    } else {
+        Retention::NONE
+    };
+    let monitor = Monitor::new(1, options.command.clone(), false, events.clone(), record);
+    let monitor = Arc::new(monitor.with_retention(retention));
+    let limits = options.limits;
 
     // A bind or setup failure must not leave a language server behind.
     let url = options
@@ -71,7 +82,13 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
         let done = done.clone();
         thread::spawn(move || {
             let direction = Direction::ServerToClient;
-            let end = forward(&monitor, server_stdout, &mut io::stdout(), direction);
+            let end = forward(
+                &monitor,
+                server_stdout,
+                &mut io::stdout(),
+                direction,
+                limits,
+            );
             let _ = done.send((direction, end));
         });
     }
@@ -83,7 +100,7 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
         let monitor = Arc::clone(&monitor);
         thread::spawn(move || {
             let direction = Direction::ClientToServer;
-            let end = forward(&monitor, io::stdin(), &mut server_stdin, direction);
+            let end = forward(&monitor, io::stdin(), &mut server_stdin, direction, limits);
             // Report who closed the stream before dropping stdin and waking the child.
             let _ = done.send((direction, end));
             drop(server_stdin);
@@ -91,7 +108,12 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
     }
 
     let mut ended_by = None;
-    let result = supervise(&mut child, &completions, &mut ended_by);
+    let result = supervise(
+        &mut child,
+        &completions,
+        &mut ended_by,
+        options.shutdown_grace,
+    );
     let status = match &result {
         Ok(Some(status)) => {
             reap_process_group(&child);
@@ -108,15 +130,25 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
     );
     monitor.check_record_ok()?;
     Ok(match result? {
-        Some(status) => status.code().unwrap_or(1),
+        Some(status) => exit_code(status),
         None => EXIT_VIOLATION,
     })
+}
+
+/// The server's exit code, or 128 plus the signal that ended it.
+fn exit_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
 }
 
 fn supervise(
     child: &mut Child,
     completions: &mpsc::Receiver<(Direction, ForwardEnd)>,
     ended_by: &mut Option<EndedBy>,
+    grace: Duration,
 ) -> io::Result<Option<ExitStatus>> {
     let mut status = None;
     let mut output_finished = false;
@@ -138,9 +170,14 @@ fn supervise(
                     ForwardEnd::Eof => {
                         ended_by.get_or_insert(source);
                         output_finished |= source == EndedBy::Server;
-                        deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_GRACE);
+                        deadline.get_or_insert_with(|| Instant::now() + grace);
                     }
-                    ForwardEnd::InvalidFraming => {
+                    ForwardEnd::InvalidFraming(finding) => {
+                        // The server may exit with 254 itself; this line tells the two apart.
+                        eprintln!(
+                            "lsp-touchstone: the framing from {source:?} cannot be read further: {}: {}",
+                            finding.code, finding.message
+                        );
                         *ended_by = Some(source);
                         return Ok(None);
                     }
@@ -174,7 +211,7 @@ fn supervise(
             status = child.try_wait()?;
             if status.is_some() {
                 ended_by.get_or_insert(EndedBy::Server);
-                deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_GRACE);
+                deadline.get_or_insert_with(|| Instant::now() + grace);
             }
         }
         if output_finished && status.is_some() {
@@ -194,8 +231,9 @@ fn forward(
     from: impl io::Read,
     to: &mut impl io::Write,
     direction: Direction,
+    limits: Limits,
 ) -> ForwardEnd {
-    let mut reader = FrameReader::new(BufReader::new(from));
+    let mut reader = FrameReader::with_limits(BufReader::new(from), limits);
     loop {
         match reader.read_frame() {
             Ok(Some(frame)) => {
@@ -209,8 +247,14 @@ fn forward(
             Err(FramingError::Io(err)) => return ForwardEnd::Read(err),
             Err(FramingError::Fatal(finding)) => {
                 let offset = finding.offset;
-                monitor.observe(direction, String::new(), offset, vec![finding], false);
-                return ForwardEnd::InvalidFraming;
+                monitor.observe(
+                    direction,
+                    String::new(),
+                    offset,
+                    vec![finding.clone()],
+                    false,
+                );
+                return ForwardEnd::InvalidFraming(finding);
             }
         }
     }
@@ -235,6 +279,7 @@ mod tests {
                 input.as_bytes(),
                 &mut output,
                 Direction::ClientToServer,
+                Limits::default(),
             ),
             ForwardEnd::Eof
         ));

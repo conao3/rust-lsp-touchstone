@@ -1,5 +1,6 @@
-//! docs/rules.md lists every finding code used in src/, and nothing else, with valid severities
-//! and non-empty descriptions.
+//! docs/rules.md lists every finding code of src/codes.rs, and nothing else, with valid severities
+//! and non-empty descriptions. No other module spells a code out, and the compiler reports a code
+//! that no module uses.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -70,11 +71,20 @@ fn every_code_is_documented() {
     let mut files = Vec::new();
     collect_rs_files(Path::new("src"), &mut files);
     files.sort();
-    let mut used = BTreeSet::new();
+    let table = Path::new("src/codes.rs");
     for path in files {
-        let source = fs::read_to_string(path).unwrap();
-        used.extend(codes(strip_cfg_test(&source), '"'));
+        if path == table || path.ends_with("tests.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        let spelled = codes(strip_cfg_test(&source), '"');
+        assert!(
+            spelled.is_empty(),
+            "{} spells out codes that belong in src/codes.rs: {spelled:?}",
+            path.display()
+        );
     }
+    let used = codes(&fs::read_to_string(table).unwrap(), '"');
     let rules = fs::read_to_string("docs/rules.md").unwrap();
     let documented = codes(&rules, '`');
     let missing: Vec<_> = used.difference(&documented).collect();
@@ -85,7 +95,7 @@ fn every_code_is_documented() {
     );
     assert!(
         stale.is_empty(),
-        "codes in docs/rules.md that src/ does not use: {stale:?}"
+        "codes in docs/rules.md that src/codes.rs does not have: {stale:?}"
     );
 
     let mut rows = 0usize;

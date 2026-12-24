@@ -10,9 +10,23 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
       - run: nix develop --command make check
       - run: nix build
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command cargo build
+      - run: npm ci --prefix tests/ui
+      - run: npx --prefix tests/ui playwright install --with-deps chromium
+      - run: npm test --prefix tests/ui

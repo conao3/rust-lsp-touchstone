@@ -9,9 +9,9 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use lsp_touchstone::check::{self, Outcome, Party, Report, ServerCheck};
+use lsp_touchstone::check::{self, ClientCheck, Outcome, Party, Report, ServerCheck};
 use lsp_touchstone::finding::{Finding, Severity};
-use lsp_touchstone::framing::{Frame, FrameReader, FramingError};
+use lsp_touchstone::framing::{Frame, FrameReader, FramingError, Limits};
 use lsp_touchstone::web;
 
 const EXIT_USAGE: u8 = 252;
@@ -23,8 +23,18 @@ const EXIT_FAILURE: u8 = 255;
 struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = Output::Json)]
     output: Output,
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_debug")]
     debug: bool,
+    #[arg(long, global = true, overrides_with = "debug")]
+    no_debug: bool,
+    /// The largest content of one frame; a larger one ends the stream (`framing/content-too-large`).
+    #[arg(
+        long,
+        global = true,
+        env = check::MAX_CONTENT_BYTES_ENV,
+        default_value_t = Limits::default().content_bytes
+    )]
+    max_content_bytes: usize,
     #[command(subcommand)]
     command: Command,
 }
@@ -78,8 +88,14 @@ enum CheckCommand {
         /// Make the strict server also send the requests the client did not declare
         /// (`workspace/configuration`, `client/registerCapability`,
         /// `window/workDoneProgress/create`), to see whether the client answers every request.
-        #[arg(long)]
+        #[arg(long, overrides_with = "no_probe_undeclared_requests")]
         probe_undeclared_requests: bool,
+        #[arg(long, overrides_with = "probe_undeclared_requests")]
+        no_probe_undeclared_requests: bool,
+        /// Seconds the client may run. A client still running then is ended, and the sessions so
+        /// far are scored; without an error in them the exit code is 255.
+        #[arg(long, default_value_t = 120, value_parser = seconds(1))]
+        timeout_seconds: u64,
         /// The client and its arguments; put this parameter last.
         #[arg(long, num_args = 1.., required = true, allow_hyphen_values = true)]
         client_command_args: Vec<String>,
@@ -97,10 +113,10 @@ enum CheckCommand {
         #[arg(long, default_value = "plaintext")]
         language_id: String,
         /// Seconds to wait for each round of responses and for the server to exit.
-        #[arg(long, default_value_t = 30)]
+        #[arg(long, default_value_t = 30, value_parser = seconds(0))]
         timeout_seconds: u64,
         /// Seconds to keep the session open after the requests are answered.
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, value_parser = seconds(0))]
         settle_seconds: u64,
         /// The language server and its arguments; put this parameter last.
         #[arg(long, num_args = 1.., required = true, allow_hyphen_values = true)]
@@ -147,6 +163,9 @@ enum ProxyCommand {
         /// Append every message as one JSON line to this file.
         #[arg(long)]
         record_file: Option<PathBuf>,
+        /// Seconds the rest of the transport may take after a stream closed or the server exited.
+        #[arg(long, default_value_t = 5, value_parser = seconds(0))]
+        shutdown_grace_seconds: u64,
     },
 }
 
@@ -160,11 +179,15 @@ enum ServerCommand {
         web_ui_port: Option<u16>,
         /// Also send `workspace/configuration`, `client/registerCapability` and
         /// `window/workDoneProgress/create` when the client did not declare them, to see whether
-        /// the client answers every request. The server's own messages then have errors.
-        #[arg(long, env = "LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS")]
+        /// the client answers every request. The server's own messages then have errors. The
+        /// environment variable LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS=true does the same.
+        #[arg(long, overrides_with = "no_probe_undeclared_requests")]
         probe_undeclared_requests: bool,
+        /// Send only what the client declared, whatever the environment variable says.
+        #[arg(long, overrides_with = "probe_undeclared_requests")]
+        no_probe_undeclared_requests: bool,
         /// Append every message as one JSON line to this file.
-        #[arg(long, env = "LSP_TOUCHSTONE_RECORD_FILE")]
+        #[arg(long, env = check::RECORD_FILE_ENV)]
         record_file: Option<PathBuf>,
     },
 }
@@ -188,8 +211,9 @@ enum ClientCommand {
 enum FramingCommand {
     /// Read a recorded one-direction stream and report framing violations per frame.
     CheckFrames {
-        /// The recorded stream; /dev/stdin reads standard input.
-        #[arg(long)]
+        /// The recorded stream, as a path or `file://` and a path; /dev/stdin reads standard
+        /// input.
+        #[arg(long, value_parser = file_argument)]
         input_file: PathBuf,
     },
 }
@@ -199,6 +223,19 @@ enum FramingCommand {
 struct CheckFramesResult {
     frames: Vec<Frame>,
     fatal: Option<Finding>,
+}
+
+/// Seconds up to a day, so that a deadline is always a valid time.
+fn seconds(least: u64) -> clap::builder::RangedU64ValueParser<u64> {
+    clap::value_parser!(u64).range(least..=86_400)
+}
+
+/// A path, also in the AWS CLI's `file://<path>` form, whose path is taken literally.
+fn file_argument(text: &str) -> Result<PathBuf, String> {
+    match text.strip_prefix("file://").unwrap_or(text) {
+        "" => Err("the path is empty".to_string()),
+        path => Ok(PathBuf::from(path)),
+    }
 }
 
 const VALUE_OPTIONS: &[&str] = &[
@@ -212,6 +249,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "--web-ui-port",
     "--timeout-seconds",
     "--settle-seconds",
+    "--shutdown-grace-seconds",
+    "--max-content-bytes",
 ];
 
 fn normalize_args(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
@@ -254,25 +293,32 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> io::Result<ExitCode> {
+    let limits = Limits {
+        content_bytes: cli.max_content_bytes,
+        ..Limits::default()
+    };
     match &cli.command {
         Command::Framing {
             command: FramingCommand::CheckFrames { input_file },
-        } => check_frames(input_file, cli.output),
+        } => check_frames(input_file, limits, cli.output),
         Command::Client {
             command: ClientCommand::StartWebUi { port, record_file },
-        } => start_web_ui(*port, record_file.as_deref()),
+        } => start_web_ui(*port, record_file.as_deref(), limits),
         Command::Proxy {
             command:
                 ProxyCommand::RunProxy {
                     server_command_args,
                     web_ui_port,
                     record_file,
+                    shutdown_grace_seconds,
                 },
         } => {
             let code = lsp_touchstone::proxy::run(lsp_touchstone::proxy::ProxyOptions {
                 command: server_command_args.clone(),
                 record: open_record(record_file.as_deref())?,
                 web_ui_port: *web_ui_port,
+                shutdown_grace: Duration::from_secs(*shutdown_grace_seconds),
+                limits,
             })?;
             Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
         }
@@ -281,13 +327,27 @@ fn run(cli: &Cli) -> io::Result<ExitCode> {
                 ServerCommand::RunServer {
                     web_ui_port,
                     probe_undeclared_requests,
+                    no_probe_undeclared_requests,
                     record_file,
                 },
         } => {
+            let probe = match (probe_undeclared_requests, no_probe_undeclared_requests) {
+                (true, _) => true,
+                (_, true) => false,
+                _ => match std::env::var(check::PROBE_ENV).as_deref() {
+                    Ok("true") => true,
+                    Ok("false" | "") | Err(std::env::VarError::NotPresent) => false,
+                    _ => {
+                        eprintln!("lsp-touchstone: {} is true or false", check::PROBE_ENV);
+                        return Ok(ExitCode::from(EXIT_USAGE));
+                    }
+                },
+            };
             let code = lsp_touchstone::server::run(lsp_touchstone::server::ServerOptions {
                 record: open_record(record_file.as_deref())?,
                 web_ui_port: *web_ui_port,
-                probe_undeclared_requests: *probe_undeclared_requests,
+                probe_undeclared_requests: probe,
+                limits,
             })?;
             Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
         }
@@ -302,10 +362,18 @@ fn run(cli: &Cli) -> io::Result<ExitCode> {
                 CheckCommand::CheckClient {
                     record_file,
                     probe_undeclared_requests,
+                    no_probe_undeclared_requests: _,
+                    timeout_seconds,
                     client_command_args,
                 },
         } => print_report(
-            &check::check_client(client_command_args, record_file, *probe_undeclared_requests)?,
+            &check::check_client(&ClientCheck {
+                command: client_command_args.clone(),
+                record_file: record_file.clone(),
+                probe: *probe_undeclared_requests,
+                timeout: Duration::from_secs(*timeout_seconds),
+                limits,
+            })?,
             cli.output,
         ),
         Command::Check {
@@ -324,6 +392,7 @@ fn run(cli: &Cli) -> io::Result<ExitCode> {
                 record_file: record_file.clone(),
                 open_files: open_file.clone(),
                 language_id: language_id.clone(),
+                limits,
                 timeout: Duration::from_secs(*timeout_seconds),
                 settle: Duration::from_secs(*settle_seconds),
             })?,
@@ -393,6 +462,7 @@ fn write_report(out: &mut impl Write, report: &Report, output: Output) -> io::Re
         }
         Output::Table => {
             let exit_suffix = match report.command_exit_code {
+                _ if report.timed_out => ", stopped at the timeout".to_string(),
                 Some(code) if code != 0 => format!(", exit {code}"),
                 _ => String::new(),
             };
@@ -450,18 +520,20 @@ fn write_report(out: &mut impl Write, report: &Report, output: Output) -> io::Re
     }
     Ok(if report.errors > 0 {
         ExitCode::from(EXIT_VIOLATION)
+    } else if report.timed_out {
+        ExitCode::from(EXIT_FAILURE)
     } else {
         ExitCode::SUCCESS
     })
 }
 
-fn check_frames(input_file: &Path, output: Output) -> io::Result<ExitCode> {
+fn check_frames(input_file: &Path, limits: Limits, output: Output) -> io::Result<ExitCode> {
     let input: Box<dyn BufRead> = if input_file == Path::new("/dev/stdin") {
         Box::new(io::stdin().lock())
     } else {
         Box::new(BufReader::new(File::open(input_file)?))
     };
-    let mut reader = FrameReader::new(input);
+    let mut reader = FrameReader::with_limits(input, limits);
     let mut result = CheckFramesResult {
         frames: Vec::new(),
         fatal: None,
@@ -592,26 +664,30 @@ async fn shutdown_signal() {
     }
 }
 
-fn start_web_ui(port: u16, record_file: Option<&Path>) -> io::Result<ExitCode> {
+fn start_web_ui(port: u16, record_file: Option<&Path>, limits: Limits) -> io::Result<ExitCode> {
     let record = open_record(record_file)?;
-    let state = Arc::new(web::AppState::new(record)?);
+    let state = Arc::new(web::AppState::new(record)?.limited(limits));
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
         let addr = listener.local_addr()?;
+        let token = web::Token::random()?;
         let started = WebUiStarted {
-            url: format!("http://127.0.0.1:{}/", addr.port()),
+            url: token.url(addr),
         };
         println!("{}", serde_json::to_string(&started)?);
         let shutdown_state = Arc::clone(&state);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-        let serve = axum::serve(listener, web::router(web::schema(Arc::clone(&state)), addr))
-            .with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                let _ = tokio::task::spawn_blocking(move || shutdown_state.shutdown()).await;
-                let _ = done_tx.send(());
-            })
-            .into_future();
+        let serve = axum::serve(
+            listener,
+            web::router(web::schema(Arc::clone(&state)), addr, token),
+        )
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = tokio::task::spawn_blocking(move || shutdown_state.shutdown()).await;
+            let _ = done_tx.send(());
+        })
+        .into_future();
         tokio::pin!(serve);
         tokio::select! {
             result = &mut serve => {
@@ -663,6 +739,7 @@ mod tests {
             record_file: "record.ndjson".to_string(),
             command: vec![],
             command_exit_code: Some(1),
+            timed_out: false,
             sessions: vec![],
             errors: 1,
             warnings: 0,

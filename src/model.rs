@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
+use crate::codes;
 use crate::finding::Severity;
 
 const META_MODEL: &str = include_str!("../spec/metaModel.json");
@@ -25,6 +26,8 @@ pub struct MessageDef {
     pub direction: MessageDirection,
     pub params: Option<Value>,
     pub result: Option<Value>,
+    /// The type of the values a request reports on its `partialResultToken`.
+    pub partial_result: Option<Value>,
     pub client_capability: Option<String>,
     pub server_capability: Option<String>,
     pub registration_method: Option<String>,
@@ -92,6 +95,7 @@ impl Model {
                         direction,
                         params: def.get("params").cloned(),
                         result: def.get("result").cloned(),
+                        partial_result: def.get("partialResult").cloned(),
                         client_capability: text("clientCapability"),
                         server_capability: text("serverCapability"),
                         registration_method: text("registrationMethod"),
@@ -143,7 +147,7 @@ impl Model {
                 let name = ty["name"].as_str().unwrap_or_default();
                 if let Err(expected) = check_base(name, value) {
                     error(
-                        "types/wrong-type",
+                        codes::TYPES_WRONG_TYPE,
                         format!("expected {expected}, got {}", describe(value)),
                     );
                 }
@@ -151,14 +155,14 @@ impl Model {
             "stringLiteral" => {
                 if value != &ty["value"] {
                     error(
-                        "types/wrong-literal",
+                        codes::TYPES_WRONG_LITERAL,
                         format!("expected {}, got {}", ty["value"], describe(value)),
                     );
                 }
             }
             "array" => match value.as_array() {
                 None => error(
-                    "types/wrong-type",
+                    codes::TYPES_WRONG_TYPE,
                     format!("expected an array, got {}", describe(value)),
                 ),
                 Some(items) => {
@@ -177,14 +181,14 @@ impl Model {
                         }
                     }
                     _ => error(
-                        "types/wrong-type",
+                        codes::TYPES_WRONG_TYPE,
                         format!("expected a tuple of {expected}, got {}", describe(value)),
                     ),
                 }
             }
             "map" => match value.as_object() {
                 None => error(
-                    "types/wrong-type",
+                    codes::TYPES_WRONG_TYPE,
                     format!("expected an object, got {}", describe(value)),
                 ),
                 Some(object) => {
@@ -216,7 +220,7 @@ impl Model {
                     self.check(&alias["type"], value, path, issues);
                 } else {
                     error(
-                        "types/unknown-type",
+                        codes::TYPES_UNKNOWN_TYPE,
                         format!("the meta model has no type {name}"),
                     );
                 }
@@ -228,7 +232,7 @@ impl Model {
                 }
             }
             other => error(
-                "types/unknown-type",
+                codes::TYPES_UNKNOWN_TYPE,
                 format!("the meta model has no type kind {other:?}"),
             ),
         }
@@ -259,7 +263,7 @@ impl Model {
         }
         issues.push(Issue {
             severity: Severity::Error,
-            code: "types/no-alternative-matches",
+            code: codes::TYPES_NO_ALTERNATIVE_MATCHES,
             path: path.to_string(),
             message: format!(
                 "{} matches none of {}",
@@ -317,7 +321,7 @@ impl Model {
         let Some(object) = value.as_object() else {
             issues.push(Issue {
                 severity: Severity::Error,
-                code: "types/wrong-type",
+                code: codes::TYPES_WRONG_TYPE,
                 path: path.to_string(),
                 message: format!("expected an object, got {}", describe(value)),
             });
@@ -330,7 +334,7 @@ impl Model {
             match object.get(name) {
                 None if !optional => issues.push(Issue {
                     severity: Severity::Error,
-                    code: "types/missing-property",
+                    code: codes::TYPES_MISSING_PROPERTY,
                     path: child,
                     message: format!("the required property {name:?} is missing"),
                 }),
@@ -338,7 +342,7 @@ impl Model {
                 Some(Value::Null) if optional && !self.accepts_null(&property["type"]) => {
                     issues.push(Issue {
                         severity: Severity::Error,
-                        code: "types/null-for-optional-property",
+                        code: codes::TYPES_NULL_FOR_OPTIONAL_PROPERTY,
                         path: child,
                         message: format!(
                             "the optional property {name:?} is null; an optional property is omitted, and null is allowed only when its type includes null"
@@ -355,7 +359,7 @@ impl Model {
             if !properties.iter().any(|p| p["name"] == key.as_str()) {
                 issues.push(Issue {
                     severity: Severity::Warning,
-                    code: "types/unknown-property",
+                    code: codes::TYPES_UNKNOWN_PROPERTY,
                     path: format!("{path}/{}", escape(key)),
                     message: format!("the specification defines no property {key:?} here"),
                 });
@@ -391,7 +395,7 @@ impl Model {
         if let Err(expected) = check_base(base, value) {
             issues.push(Issue {
                 severity: Severity::Error,
-                code: "types/wrong-type",
+                code: codes::TYPES_WRONG_TYPE,
                 path: path.to_string(),
                 message: format!("expected {expected} ({name}), got {}", describe(value)),
             });
@@ -409,7 +413,7 @@ impl Model {
         {
             issues.push(Issue {
                 severity: Severity::Error,
-                code: "types/unknown-enum-value",
+                code: codes::TYPES_UNKNOWN_ENUM_VALUE,
                 path: path.to_string(),
                 message: format!("{value} is not a value of {name}"),
             });

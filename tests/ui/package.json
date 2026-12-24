@@ -1,0 +1,13 @@
+{
+  "name": "lsp-touchstone-ui-check",
+  "description": "Drives the web UI in Chromium against the strict server",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

@@ -1,0 +1,30 @@
+name: Audit
+
+on:
+  push:
+    branches: [master]
+    paths: &lean
+      - .github/workflows/audit.yml
+      - .leanfran/**
+      - audit/**
+      - flake.lock
+      - leanfran.manifest.json
+      - src/document.rs
+      - src/position.rs
+      - src/progress.rs
+  pull_request:
+    paths: *lean
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make audit

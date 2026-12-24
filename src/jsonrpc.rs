@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::codes;
 use crate::finding::{Finding, Severity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,7 +39,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
 
     let Some(object) = value.as_object() else {
         error(
-            "jsonrpc/not-an-object",
+            codes::JSONRPC_NOT_AN_OBJECT,
             "a message must be a JSON object".to_string(),
         );
         return invalid;
@@ -46,7 +47,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
 
     if object.get("jsonrpc") != Some(&Value::String("2.0".to_string())) {
         error(
-            "jsonrpc/version",
+            codes::JSONRPC_VERSION,
             "a message must have \"jsonrpc\": \"2.0\"".to_string(),
         );
     }
@@ -56,7 +57,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
     if let Some(method) = object.get("method") {
         let Some(method) = method.as_str() else {
             error(
-                "jsonrpc/method-not-a-string",
+                codes::JSONRPC_METHOD_NOT_A_STRING,
                 "\"method\" must be a string".to_string(),
             );
             return invalid;
@@ -66,7 +67,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
             && !params.is_array()
         {
             error(
-                "jsonrpc/params-structure",
+                codes::JSONRPC_PARAMS_STRUCTURE,
                 format!("\"params\" of {method} must be an object or an array"),
             );
         }
@@ -75,7 +76,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
             Some(id) => {
                 if !is_message_id(id) {
                     error(
-                        "jsonrpc/request-id-type",
+                        codes::JSONRPC_REQUEST_ID_TYPE,
                         format!(
                             "the id of a request must be a signed 32-bit integer or a string, not {id}"
                         ),
@@ -94,7 +95,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
 
     let Some(id) = id else {
         error(
-            "jsonrpc/unknown-shape",
+            codes::JSONRPC_UNKNOWN_SHAPE,
             "a message without \"method\" must be a response with an \"id\"".to_string(),
         );
         return invalid;
@@ -102,7 +103,7 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
     let has_error = object.contains_key("error");
     if !(is_message_id(&id) || id.is_null() && has_error) {
         error(
-            "jsonrpc/response-id-type",
+            codes::JSONRPC_RESPONSE_ID_TYPE,
             format!(
                 "the id of a response must be a signed 32-bit integer or a string (null for uncorrelatable errors), not {id}"
             ),
@@ -112,14 +113,14 @@ pub fn classify(value: &Value, offset: u64, findings: &mut Vec<Finding>) -> Clas
     match (object.get("result"), object.get("error")) {
         (Some(_), Some(_)) => {
             error(
-                "jsonrpc/result-and-error",
+                codes::JSONRPC_RESULT_AND_ERROR,
                 "a response must not have both \"result\" and \"error\"".to_string(),
             );
             return invalid;
         }
         (None, None) => {
             error(
-                "jsonrpc/response-without-result",
+                codes::JSONRPC_RESPONSE_WITHOUT_RESULT,
                 "a response must have \"result\" or \"error\"; a successful response without a value has \"result\": null".to_string(),
             );
             return invalid;
@@ -145,7 +146,7 @@ pub(crate) fn is_message_id(id: &Value) -> bool {
 fn check_error_object(err: &Value, error: &mut impl FnMut(&'static str, String)) -> bool {
     let Some(object) = err.as_object() else {
         error(
-            "jsonrpc/error-not-an-object",
+            codes::JSONRPC_ERROR_NOT_AN_OBJECT,
             "\"error\" must be an object".to_string(),
         );
         return false;
@@ -157,13 +158,13 @@ fn check_error_object(err: &Value, error: &mut impl FnMut(&'static str, String))
     let valid_message = object.get("message").is_some_and(Value::is_string);
     if !valid_code {
         error(
-            "jsonrpc/error-code",
+            codes::JSONRPC_ERROR_CODE,
             "\"error.code\" must be a signed 32-bit integer".to_string(),
         );
     }
     if !valid_message {
         error(
-            "jsonrpc/error-message",
+            codes::JSONRPC_ERROR_MESSAGE,
             "\"error.message\" must be a string".to_string(),
         );
     }
