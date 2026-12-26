@@ -615,3 +615,128 @@ fn lossy_frames_do_not_change_the_state_of_a_replayed_session() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scoreboard_is_stable_across_input_orders() {
+    let dir = scratch("board");
+    let agent = "tests/fixtures/2026-01-01-agent.json";
+    let server = "tests/fixtures/2026-01-02-server.json";
+    let generate = |a, b| {
+        Command::new(BIN)
+            .args(["scoreboard", "--output-dir"])
+            .arg(&dir)
+            .args([a, b])
+            .output()
+            .unwrap()
+    };
+    let files = || {
+        (
+            fs::read_to_string(dir.join("scoreboard.md")).unwrap(),
+            fs::read(dir.join("scoreboard.json")).unwrap(),
+        )
+    };
+    assert!(generate(server, agent).status.success());
+    let first = files();
+    assert!(generate(agent, server).status.success());
+    assert_eq!(first, files());
+    assert!(
+        first
+            .0
+            .contains("| 2026-01-01 | agent | client | PASS | 0 | 1 | n/a | 1/1 |")
+    );
+    assert!(
+        first
+            .0
+            .contains("| 2026-01-02 | server | server | FAIL | 1 | 0 | 1/2 | 1/1 |")
+    );
+    let runs: Value = serde_json::from_slice(&first.1).unwrap();
+    assert_eq!(runs[0]["Command"], json!(["agent", "--test"]));
+    assert_eq!(
+        runs[1]["Capabilities"]["capability"],
+        json!({"Passed":1,"Total":2})
+    );
+    assert_eq!(runs[1]["Passed"], false);
+    assert!(!generate(agent, agent).status.success());
+    assert!(!generate(server, "bad.json").status.success());
+    let bad = dir.join("2026-02-01-bad.json");
+    fs::write(&bad, "{}").unwrap();
+    assert!(!generate(agent, bad.to_str().unwrap()).status.success());
+    assert_eq!(first, files());
+
+    let mut timeout: Value = serde_json::from_slice(&fs::read(agent).unwrap()).unwrap();
+    timeout["TimedOut"] = json!(true);
+    fs::write(&bad, timeout.to_string()).unwrap();
+    assert!(generate(agent, bad.to_str().unwrap()).status.success());
+    assert!(files().0.contains("FAIL (timeout)"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn semantic_tokens_are_checked_live_and_on_replay() {
+    let dir = scratch("tokens");
+    let record = dir.join("session.ndjson");
+    let file = dir.join("input.txt");
+    fs::write(&file, "x").unwrap();
+    for (mode, expected) in [
+        ("valid", 0),
+        ("fallback", 0),
+        ("offset", 254),
+        ("length", 254),
+    ] {
+        let (code, report) = run(&[
+            "check",
+            "check-server",
+            "--open-file",
+            file.to_str().unwrap(),
+            "--record-file",
+            record.to_str().unwrap(),
+            "--timeout-seconds",
+            "2",
+            "--settle-seconds",
+            "0",
+            "--server-command-args",
+            "sh",
+            "tests/fixtures/semantic-server.sh",
+            mode,
+        ]);
+        assert_eq!(code, Some(expected), "{mode}: {report:#}");
+        assert_eq!(report["CounterpartFindings"], 0, "{report:#}");
+        let mut messages = Vec::new();
+        let mut full = 0;
+        for line in fs::read_to_string(&record).unwrap().lines() {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if let Some(body) = value["Body"].as_str() {
+                let body: Value = serde_json::from_str(body).unwrap();
+                if body["method"] == "textDocument/semanticTokens/full" {
+                    full += 1;
+                }
+            }
+            value["Findings"] = json!([]);
+            messages.push(value.to_string());
+        }
+        assert_eq!(full, 2);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+        fs::write(&record, messages.join("\n")).unwrap();
+        let (code, replay) = run(&[
+            "check",
+            "check-record",
+            "--record-file",
+            record.to_str().unwrap(),
+            "--target",
+            "server",
+        ]);
+        assert_eq!(code, Some(expected), "{replay:#}");
+        if expected != 0 {
+            for (result, source) in [(&report, "record"), (&replay, "replay")] {
+                assert_eq!(result["Errors"], 1);
+                assert!(
+                    codes(result)
+                        .iter()
+                        .any(|(_, c, s)| c == "semantic-tokens/invalid-data" && s == source),
+                    "{result:#}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

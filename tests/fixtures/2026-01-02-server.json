@@ -1,0 +1,14 @@
+{
+  "Target": "server",
+  "Command": ["server"],
+  "CommandExitCode": 0,
+  "RecordFile": "server.ndjson",
+  "Errors": 1,
+  "Warnings": 0,
+  "TimedOut": false,
+  "Rules": [
+    {"Code": "sync/example", "Severity": "warning", "Outcome": "no-finding", "Count": 0},
+    {"Code": "capability/a", "Severity": "error", "Outcome": "violated", "Count": 1},
+    {"Code": "capability/b", "Severity": "error", "Outcome": "no-finding", "Count": 0}
+  ]
+}

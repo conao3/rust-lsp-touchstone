@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -24,6 +24,7 @@ use crate::finding::{Finding, Severity};
 use crate::framing::INVALID_UTF8;
 use crate::framing::Limits;
 use crate::jsonrpc::Kind;
+use crate::monitor::semantic::{DELTA, FULL};
 use crate::monitor::{Direction, EndedBy, LoggedMessage, Monitor, SessionState};
 use crate::session::{
     Session, SessionOptions, configure_child, reap_process_group, terminate_child,
@@ -41,7 +42,7 @@ pub const PROBE_ENV: &str = "LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS";
 pub const MAX_CONTENT_BYTES_ENV: &str = "LSP_TOUCHSTONE_MAX_CONTENT_BYTES";
 
 /// The side a report scores, or the side a finding is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Party {
     Client,
@@ -67,7 +68,7 @@ fn party_of(code: &str, direction: &str) -> Party {
 
 const RULES: &str = include_str!("../docs/rules.md");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     /// At least one error.
@@ -78,7 +79,7 @@ pub enum Outcome {
     NoFinding,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct RuleResult {
     pub code: String,
@@ -519,6 +520,16 @@ fn client_capabilities() -> Value {
             "workspaceFolders": true,
         },
         "textDocument": {
+            "semanticTokens": {
+                "requests": {"full": {"delta": true}},
+                "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct",
+                    "typeParameter", "parameter", "variable", "property", "enumMember",
+                    "event", "function", "method", "macro", "keyword", "modifier", "comment",
+                    "string", "number", "regexp", "operator", "decorator"],
+                "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated",
+                    "abstract", "async", "modification", "documentation", "defaultLibrary"],
+                "formats": ["relative"]
+            },
             "synchronization": {"didSave": true},
             "hover": {"contentFormat": ["markdown", "plaintext"]},
             "completion": {"completionItem": {"snippetSupport": true, "insertReplaceSupport": true}},
@@ -549,16 +560,61 @@ fn wait_answered(session: &Session, timeout: Duration) {
     }
 }
 
-fn server_declares(session: &Session, initialize_seq: u64, provider: &str) -> bool {
+fn response(session: &Session, seq: u64) -> Option<Value> {
     session
-        .messages(None)
+        .messages(Some(seq))
         .iter()
-        .find(|m| m.paired_seq == Some(initialize_seq))
-        .and_then(|m| serde_json::from_str::<Value>(&m.body).ok())
-        .is_some_and(|body| {
-            let value = &body["result"]["capabilities"][provider];
-            !value.is_null() && value != &Value::Bool(false)
-        })
+        .find(|m| m.paired_seq == Some(seq))
+        .and_then(|m| serde_json::from_str(&m.body).ok())
+}
+
+fn probe_tokens(
+    session: &Session,
+    document: &Value,
+    text: &str,
+    sync: &Value,
+    timeout: Duration,
+) -> io::Result<()> {
+    let params = json!({"textDocument": document});
+    let Some(full) = try_send(session, |s| s.send_request(FULL, Some(params.clone())))? else {
+        return Ok(());
+    };
+    wait_answered(session, timeout);
+    let Some(body) = response(session, full.seq) else {
+        return Ok(());
+    };
+    let Some(id) = body["result"]["resultId"].as_str() else {
+        return Ok(());
+    };
+
+    // Shift the first token by one line without changing the file on disk.
+    let change = match sync.as_i64().or_else(|| sync["change"].as_i64()) {
+        Some(1) => Some(json!({"text": format!("\n{text}")})),
+        Some(2) => {
+            let start = json!({"line":0,"character":0});
+            Some(json!({"range":{"start":start,"end":start},"text":"\n"}))
+        }
+        _ => None,
+    };
+    if let Some(change) = change {
+        let edit =
+            json!({"textDocument":{"uri":document["uri"],"version":2},"contentChanges":[change]});
+        if try_send(session, |s| {
+            s.send_notification("textDocument/didChange", Some(edit))
+        })?
+        .is_none()
+        {
+            return Ok(());
+        }
+    }
+    let delta = json!({"textDocument":document,"previousResultId":id});
+    if let Some(request) = try_send(session, |s| s.send_request(DELTA, Some(delta)))? {
+        wait_answered(session, timeout);
+        if response(session, request.seq).is_some_and(|r| r["result"].is_object()) {
+            try_send(session, |s| s.send_request(FULL, Some(params)))?;
+        }
+    }
+    Ok(())
 }
 
 fn try_send<T>(
@@ -587,13 +643,16 @@ fn drive_after_initialize(
     {
         return Ok(());
     }
+    let init = response(session, initialize_seq).unwrap_or_default();
+    let caps = &init["result"]["capabilities"];
+    let declares = |key: &str| !caps[key].is_null() && caps[key] != false;
     for path in &options.open_files {
         let Some(opened) = try_send(session, |s| s.open_file(path, &options.language_id))? else {
             return Ok(());
         };
         let body: Value = serde_json::from_str(&opened.body)?;
         let document = json!({"uri": body["params"]["textDocument"]["uri"]});
-        if server_declares(session, initialize_seq, "documentSymbolProvider")
+        if declares("documentSymbolProvider")
             && try_send(session, |s| {
                 s.send_request(
                     "textDocument/documentSymbol",
@@ -604,7 +663,7 @@ fn drive_after_initialize(
         {
             return Ok(());
         }
-        if server_declares(session, initialize_seq, "hoverProvider")
+        if declares("hoverProvider")
             && try_send(session, |s| {
                 s.send_request(
                     "textDocument/hover",
@@ -616,6 +675,18 @@ fn drive_after_initialize(
             .is_none()
         {
             return Ok(());
+        }
+        if caps["semanticTokensProvider"]["full"]["delta"] == true {
+            wait_answered(session, options.timeout);
+            probe_tokens(
+                session,
+                &document,
+                body["params"]["textDocument"]["text"]
+                    .as_str()
+                    .unwrap_or_default(),
+                &caps["textDocumentSync"],
+                options.timeout,
+            )?;
         }
     }
     wait_answered(session, options.timeout);
@@ -635,7 +706,7 @@ fn drive_after_initialize(
 }
 
 /// Drives a language server with the strict client: initialize, open each file and ask for its
-/// symbols and the hover at its start, then shut down and exit. Scores the recorded session.
+/// symbols, hover and semantic token deltas when supported. Shut down, exit and score the record.
 pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
     let record = fresh_record(&options.record_file)?;
     let file = File::options().append(true).open(&record)?;

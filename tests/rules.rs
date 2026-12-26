@@ -16,6 +16,7 @@ const AREAS: &[&str] = &[
     "positions",
     "cancel",
     "progress",
+    "semantic-tokens",
     "client",
 ];
 

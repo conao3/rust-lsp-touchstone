@@ -5,6 +5,7 @@ mod capability;
 mod lifecycle;
 mod progress;
 mod record;
+pub(crate) mod semantic;
 mod sync;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -583,7 +584,7 @@ impl Check<'_> {
             Kind::Notification => self.on_notification(&method, &params),
             Kind::Response => {
                 if let Some(pending) = &paired {
-                    self.on_response(pending, value, message.id.as_ref());
+                    self.on_response(pending, value, message.id.as_ref(), seq);
                 }
             }
             Kind::Invalid => {}
@@ -689,6 +690,11 @@ impl Check<'_> {
                     self.create_token(params, key);
                 }
             }
+            "workspace/semanticTokens/refresh" if !self.from_client => {
+                for doc in self.protocol.documents.values_mut() {
+                    doc.tokens.changed();
+                }
+            }
             "workspace/applyEdit" if !self.from_client => {
                 self.check_ranges_in(&params["edit"], None, None, "/params/edit");
             }
@@ -699,7 +705,7 @@ impl Check<'_> {
         }
     }
 
-    fn on_response(&mut self, pending: &Pending, value: &Value, id: Option<&Value>) {
+    fn on_response(&mut self, pending: &Pending, value: &Value, id: Option<&Value>, seq: u64) {
         let key = id.map(jsonrpc::id_key).unwrap_or_default();
         let def = model::model().message(&pending.method);
         if let (Some(result), Some(ty)) = (value.get("result"), def.and_then(|d| d.result.as_ref()))
@@ -786,16 +792,20 @@ impl Check<'_> {
         if !self.from_client
             && succeeded
             && let Some(uri) = text_document_uri(&pending.params)
+            && let Some(doc) = self.protocol.documents.get_mut(uri)
+            && Some(doc.document.version) == pending.document_version
         {
-            let unchanged = self
-                .protocol
-                .documents
-                .get(uri)
-                .is_some_and(|d| Some(d.document.version) == pending.document_version);
-            if unchanged {
-                let uri = uri.to_string();
-                self.check_ranges_in(&value["result"], Some(&uri), Some(&uri), "/result");
+            if let Err(message) = doc.tokens.observe(
+                &pending.method,
+                &pending.params,
+                &value["result"],
+                pending.seq,
+                seq,
+            ) {
+                self.error(codes::SEMANTIC_TOKENS_INVALID, format!("{uri}: {message}"));
             }
+            let uri = uri.to_string();
+            self.check_ranges_in(&value["result"], Some(&uri), Some(&uri), "/result");
         }
         if !self.from_client {
             self.end_request_tokens(&key);

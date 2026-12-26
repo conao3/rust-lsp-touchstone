@@ -1,3 +1,5 @@
+mod scoreboard;
+
 use std::fs::File;
 use std::future::IntoFuture;
 use std::io::{self, BufRead, BufReader, Write};
@@ -48,6 +50,15 @@ enum Output {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Write scoreboard.md and scoreboard.json from dated check reports.
+    Scoreboard {
+        /// Directory for both generated files.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// JSON check reports named YYYY-MM-DD-NAME.json.
+        #[arg(required = true)]
+        reports: Vec<PathBuf>,
+    },
     /// Check the base protocol framing (headers and Content-Length).
     Framing {
         #[command(subcommand)]
@@ -101,7 +112,7 @@ enum CheckCommand {
         client_command_args: Vec<String>,
     },
     /// Drive a language server with the strict client (initialize, open each file, ask for its
-    /// symbols and a hover, shut down, exit) and score the session.
+    /// symbols, hover and semantic token deltas when supported, shut down, exit) and score the session.
     CheckServer {
         /// The record file to write; it is emptied first.
         #[arg(long)]
@@ -298,6 +309,13 @@ fn run(cli: &Cli) -> io::Result<ExitCode> {
         ..Limits::default()
     };
     match &cli.command {
+        Command::Scoreboard {
+            output_dir,
+            reports,
+        } => {
+            scoreboard::generate(reports, output_dir)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Framing {
             command: FramingCommand::CheckFrames { input_file },
         } => check_frames(input_file, limits, cli.output),
@@ -771,7 +789,10 @@ mod tests {
         assert!(table.contains("a \\| b c\td ::error::boom"), "{table}");
 
         let mut text = Vec::new();
-        write_report(&mut text, &report, Output::Text).unwrap();
+        assert_eq!(
+            write_report(&mut text, &report, Output::Text).unwrap(),
+            code
+        );
         let text = String::from_utf8(text).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("a | b c d ::error::boom"), "{text}");

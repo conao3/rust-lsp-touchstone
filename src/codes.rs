@@ -109,3 +109,4 @@ pub(crate) const CLIENT_APPLY_EDIT_NOT_REFLECTED: &str = "client/apply-edit-not-
 pub(crate) const CLIENT_APPLY_EDIT_REFUSED: &str = "client/apply-edit-refused";
 pub(crate) const CLIENT_CONFIGURATION_LENGTH_MISMATCH: &str =
     "client/configuration-length-mismatch";
+pub(crate) const SEMANTIC_TOKENS_INVALID: &str = "semantic-tokens/invalid-data";

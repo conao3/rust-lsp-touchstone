@@ -12,6 +12,7 @@ use super::{Check, text_document_uri};
 #[derive(Debug, Clone)]
 pub(super) struct TrackedDocument {
     pub(super) document: Document,
+    pub(super) tokens: super::semantic::Tokens,
     /// The text is no longer known after a change that could not be applied.
     pub(super) lost: bool,
 }
@@ -40,6 +41,7 @@ impl Check<'_> {
                     text: text.to_string(),
                 },
                 lost: false,
+                tokens: Default::default(),
             },
         );
     }
@@ -74,6 +76,7 @@ impl Check<'_> {
                 ),
             );
         }
+        tracked.tokens.changed();
         tracked.document.version = version;
         for (i, change) in params["contentChanges"]
             .as_array()

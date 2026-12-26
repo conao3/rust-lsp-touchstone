@@ -1,0 +1,12 @@
+{
+  "Target": "client",
+  "Command": ["agent", "--test"],
+  "CommandExitCode": 0,
+  "RecordFile": "agent.ndjson",
+  "Errors": 0,
+  "Warnings": 1,
+  "TimedOut": false,
+  "Rules": [
+    {"Code": "sync/example", "Severity": "warning", "Outcome": "warned", "Count": 1}
+  ]
+}

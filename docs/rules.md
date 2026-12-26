@@ -162,3 +162,9 @@ against the `partialResult` type of its request, with the codes of [Types](#type
 | `client/apply-edit-not-reflected` | error | After the client answers `workspace/applyEdit` with `applied: true`, its next `didChange` produces the edited text. |
 | `client/apply-edit-refused` | warning | The client did not apply an edit. |
 | `client/configuration-length-mismatch` | error | `workspace/configuration` returns one result per item. |
+
+## Semantic tokens
+
+| Code | Severity | Rule |
+|---|---|---|
+| `semantic-tokens/invalid-data` | error | Full token data consists of groups of five integers. Delta edits address non-overlapping slices of the previous result by integer offset and must reconstruct complete groups matching a fresh full response for the same document version. |
