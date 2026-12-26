@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use lsp_touchstone::check::{Outcome, Party, RuleResult};
 use serde::{Deserialize, Serialize};
 
+use crate::party_name;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Report {
@@ -130,16 +132,39 @@ fn cell(value: &str) -> String {
     out
 }
 
-fn markdown(runs: &[Run]) -> String {
-    let areas: BTreeSet<_> = runs.iter().flat_map(|r| r.capabilities.keys()).collect();
-    let mut out = String::from(
-        "# Conformance scoreboard\n\nScores count rules without errors out of listed rules. A rule may be unexercised.\n\n| Date | Name | Target | Result | Errors | Warnings |",
-    );
-    for area in &areas {
-        out.push_str(&format!(" {} |", cell(area)));
+fn escape(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
     }
-    out.push_str(&format!("\n|{}\n", "---|".repeat(6 + areas.len())));
-    for run in runs {
+    out
+}
+
+const NOTE: &str =
+    "Scores count rules without errors out of listed rules. A rule may be unexercised.";
+
+struct Table {
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
+    values.map(str::to_owned).to_vec()
+}
+
+fn scores(runs: &[Run]) -> Table {
+    let areas: BTreeSet<_> = runs.iter().flat_map(|r| r.capabilities.keys()).collect();
+    let mut header = strings(["Date", "Name", "Target", "Result", "Errors", "Warnings"]);
+    header.extend(areas.iter().map(|area| area.to_string()));
+    let rows = runs.iter().map(|run| {
         let result = if run.passed {
             "PASS"
         } else if run.timed_out {
@@ -147,40 +172,121 @@ fn markdown(runs: &[Run]) -> String {
         } else {
             "FAIL"
         };
-        let target = match run.target {
-            Party::Server => "server",
-            Party::Client => "client",
-            Party::Both => "both",
+        let mut row = vec![
+            run.date.clone(),
+            run.name.clone(),
+            party_name(run.target).into(),
+            result.into(),
+            run.errors.to_string(),
+            run.warnings.to_string(),
+        ];
+        row.extend(areas.iter().map(|area| {
+            run.capabilities
+                .get(*area)
+                .map_or_else(|| "n/a".into(), |s| format!("{}/{}", s.passed, s.total))
+        }));
+        row
+    });
+    Table {
+        rows: rows.collect(),
+        header,
+    }
+}
+
+fn reproduction(runs: &[Run]) -> Table {
+    let rows = runs.iter().map(|run| {
+        let replay = [
+            "lsp-touchstone",
+            "check",
+            "check-record",
+            "--record-file",
+            &run.record_file,
+            "--target",
+            party_name(run.target),
+        ];
+        vec![
+            run.artifact.clone(),
+            run.record_file.clone(),
+            serde_json::to_string(&run.command).unwrap(),
+            run.command_exit_code
+                .map_or_else(|| "n/a".into(), |n| n.to_string()),
+            serde_json::to_string(&replay).unwrap(),
+        ]
+    });
+    Table {
+        header: strings([
+            "Artifact",
+            "Record",
+            "Command arguments (JSON)",
+            "Exit",
+            "Replay arguments (JSON)",
+        ]),
+        rows: rows.collect(),
+    }
+}
+
+fn markdown(runs: &[Run]) -> String {
+    let table = |table: Table| {
+        let row = |cells: &[String]| {
+            let cells: Vec<_> = cells.iter().map(|c| cell(c)).collect();
+            format!("| {} |\n", cells.join(" | "))
         };
-        out.push_str(&format!(
-            "| {} | {} | {target} | {result} | {} | {} |",
-            run.date,
-            cell(&run.name),
-            run.errors,
-            run.warnings
-        ));
-        for area in &areas {
-            match run.capabilities.get(*area) {
-                Some(s) => out.push_str(&format!(" {}/{} |", s.passed, s.total)),
-                None => out.push_str(" n/a |"),
-            }
-        }
-        out.push('\n');
-    }
-    out.push_str("\n## Reproduction\n\n| Artifact | Record | Command arguments (JSON) | Exit |\n|---|---|---|---|\n");
-    for run in runs {
-        let command = serde_json::to_string(&run.command).unwrap();
-        let exit = run
-            .command_exit_code
-            .map_or_else(|| "n/a".into(), |n| n.to_string());
-        out.push_str(&format!(
-            "| {} | {} | {} | {exit} |\n",
-            cell(&run.artifact),
-            cell(&run.record_file),
-            cell(&command)
-        ));
-    }
-    out
+        let mut out = row(&table.header);
+        out.push_str(&format!("|{}\n", "---|".repeat(table.header.len())));
+        out.extend(table.rows.iter().map(|cells| row(cells)));
+        out
+    };
+    format!(
+        "# Conformance scoreboard\n\n{NOTE}\n\n{}\n## Reproduction\n\n{}",
+        table(scores(runs)),
+        table(reproduction(runs))
+    )
+}
+
+fn html(runs: &[Run]) -> String {
+    let table = |table: Table| {
+        let row = |tag: &str, cells: &[String]| {
+            let cells: String = cells
+                .iter()
+                .map(|c| format!("<{tag}>{}</{tag}>", escape(c)))
+                .collect();
+            format!("<tr>{cells}</tr>\n")
+        };
+        let body: String = table.rows.iter().map(|cells| row("td", cells)).collect();
+        format!(
+            "<table>\n<thead>\n{}</thead>\n<tbody>\n{body}</tbody>\n</table>\n",
+            row("th", &table.header)
+        )
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Conformance scoreboard</title>
+<style>
+:root {{ color-scheme: light dark; }}
+body {{ font-family: sans-serif; margin: 2rem; }}
+div {{ overflow-x: auto; }}
+table {{ border-collapse: collapse; }}
+th, td {{ border: 1px solid gray; padding: 0.3rem 0.6rem; text-align: left; }}
+</style>
+</head>
+<body>
+<h1>Conformance scoreboard</h1>
+<p>{NOTE}</p>
+<div>
+{}</div>
+<h2>Reproduction</h2>
+<div>
+{}</div>
+</body>
+</html>
+"#,
+        table(scores(runs)),
+        table(reproduction(runs))
+    )
 }
 
 pub fn generate(paths: &[PathBuf], dir: &Path) -> io::Result<()> {
@@ -202,7 +308,8 @@ pub fn generate(paths: &[PathBuf], dir: &Path) -> io::Result<()> {
         dir.join("scoreboard.json"),
         serde_json::to_string_pretty(&runs)? + "\n",
     )?;
-    fs::write(dir.join("scoreboard.md"), markdown(&runs))
+    fs::write(dir.join("scoreboard.md"), markdown(&runs))?;
+    fs::write(dir.join("scoreboard.html"), html(&runs))
 }
 
 #[cfg(test)]
@@ -227,5 +334,13 @@ mod tests {
     #[test]
     fn markdown_keeps_untrusted_text_in_one_cell() {
         assert_eq!(cell("a|b\n<c>"), r"a\|b \<c\>");
+    }
+
+    #[test]
+    fn html_escapes_untrusted_text() {
+        assert_eq!(
+            escape("<a href=\"x\">'&\n"),
+            "&lt;a href=&quot;x&quot;&gt;&#39;&amp; "
+        );
     }
 }

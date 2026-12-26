@@ -50,9 +50,9 @@ enum Output {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Write scoreboard.md and scoreboard.json from dated check reports.
+    /// Write scoreboard.md, scoreboard.html and scoreboard.json from dated check reports.
     Scoreboard {
-        /// Directory for both generated files.
+        /// Directory for the generated files.
         #[arg(long)]
         output_dir: PathBuf,
         /// JSON check reports named YYYY-MM-DD-NAME.json.

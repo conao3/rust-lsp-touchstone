@@ -757,6 +757,7 @@ fn scoreboard_is_stable_across_input_orders() {
         (
             fs::read_to_string(dir.join("scoreboard.md")).unwrap(),
             fs::read(dir.join("scoreboard.json")).unwrap(),
+            fs::read_to_string(dir.join("scoreboard.html")).unwrap(),
         )
     };
     assert!(generate(server, agent).status.success());
@@ -772,6 +773,17 @@ fn scoreboard_is_stable_across_input_orders() {
         first
             .0
             .contains("| 2026-01-02 | server | server | FAIL | 1 | 0 | 1/2 | 1/1 |")
+    );
+    assert!(first.0.contains(
+        r#"| server.ndjson | \["server"\] | 0 | \["lsp-touchstone","check","check-record","--record-file","server.ndjson","--target","server"\] |"#
+    ));
+    assert!(first.2.contains(
+        "<tr><td>2026-01-02</td><td>server</td><td>server</td><td>FAIL</td><td>1</td><td>0</td><td>1/2</td><td>1/1</td></tr>"
+    ));
+    assert!(
+        first
+            .2
+            .contains("<td>[&quot;agent&quot;,&quot;--test&quot;]</td>")
     );
     let runs: Value = serde_json::from_slice(&first.1).unwrap();
     assert_eq!(runs[0]["Command"], json!(["agent", "--test"]));
@@ -789,9 +801,12 @@ fn scoreboard_is_stable_across_input_orders() {
 
     let mut timeout: Value = serde_json::from_slice(&fs::read(agent).unwrap()).unwrap();
     timeout["TimedOut"] = json!(true);
+    timeout["Command"] = json!(["<script>alert(1)</script>"]);
     fs::write(&bad, timeout.to_string()).unwrap();
     assert!(generate(agent, bad.to_str().unwrap()).status.success());
     assert!(files().0.contains("FAIL (timeout)"));
+    assert!(files().2.contains("<td>FAIL (timeout)</td>"));
+    assert!(!files().2.contains("<script"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -806,6 +821,8 @@ fn semantic_tokens_are_checked_live_and_on_replay() {
         ("fallback", 0),
         ("offset", 254),
         ("length", 254),
+        ("bounds", 254),
+        ("overlap", 254),
     ] {
         let (code, report) = run(&[
             "check",

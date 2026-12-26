@@ -53,7 +53,7 @@ as a strict reference for checking LSP implementations.
 |---|---|---|
 | Strict client | `client start-web-ui` | A language server. You drive it from a web UI: send requests, notifications and raw frames, open files, and watch each message and finding live. |
 | Checking proxy | `proxy run-proxy` | An editor and a language server together. The proxy sits between them and checks each message on the way. |
-| Scoreboard | `scoreboard` | Compare dated JSON reports from servers and agent harnesses in Markdown and JSON. |
+| Scoreboard | `scoreboard` | Compare dated JSON reports from servers and agent harnesses in Markdown, static HTML and JSON. |
 | Scoring | `check check-client`, `check check-server`, `check check-record` | A client or a language server in one command, for CI: it runs the session against the strict counterpart and reports each rule, with an exit code and a record that can be scored again. |
 | Strict server | `server run-server` | An editor. The server drives it through the server-to-client side of the protocol: progress, dynamic registration, configuration, the negotiated position encoding, each completion item shape and `workspace/applyEdit`. It then checks that the edit the editor applied matches what its next `didChange` produces. |
 
@@ -203,6 +203,10 @@ IDs. A document change or semantic token refresh cancels a pending comparison. T
 checks run during replay. Null results, requests with partial result tokens and edits against
 an unavailable base cannot be compared.
 
+The start and end of each token in a full or reconstructed result are checked against the open
+document in the negotiated position encoding. This finds a server that counts lengths in
+another encoding even when its delta and full responses agree.
+
 ### Public scoreboard
 
 Save the default JSON output of any `check` command as `YYYY-MM-DD-NAME.json`. Use a
@@ -214,7 +218,8 @@ $ lsp-touchstone check check-record --record-file agent.ndjson --target client >
 $ lsp-touchstone scoreboard --output-dir public 2026-01-02-*.json
 ```
 
-The command writes `public/scoreboard.md` and `public/scoreboard.json` in filename order.
+The command writes `scoreboard.md`, `scoreboard.html` and `scoreboard.json` to `public`, with
+rows in filename order. The HTML page has no scripts or external files.
 Duplicate filenames and invalid dates are errors. Each row passes when the scored side
 has zero errors and the run did not time out. Warnings and command exit codes are
 informational. A failed row still produces a successful scoreboard build.
@@ -224,7 +229,8 @@ counts rules without violations over all listed rules in that area. A missing ar
 `n/a`. These scores measure reported violations. They cannot establish feature coverage
 because unexercised rules can have no findings.
 
-Both formats include the artifact name, record path, command arguments and exit code.
+Every format includes the artifact name, record path, command arguments and exit code. Markdown
+and HTML also list the arguments that score the record again with `check check-record`.
 Review arguments and paths for private information before publishing.
 
 ### GitHub Action

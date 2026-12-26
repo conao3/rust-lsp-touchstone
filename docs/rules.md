@@ -126,6 +126,11 @@ checked against the open document it refers to, when the document has not change
 request. The contents of `data` and of a command's `arguments` are the server's own values
 (`LSPAny`) and are not read as positions.
 
+The start and end of each token in a `textDocument/semanticTokens/full` result, or in the tokens
+reconstructed from a delta, are checked the same way. A response gets at most one error and one
+past-the-line warning for its tokens. A token may end past its line when the client declared
+`multilineTokenSupport`.
+
 | Code | Severity | Rule |
 |---|---|---|
 | `positions/splits-character` | error | A position is on a character boundary in the negotiated encoding. |

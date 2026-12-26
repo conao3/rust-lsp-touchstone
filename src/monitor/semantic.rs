@@ -2,6 +2,12 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::codes;
+use crate::document::{self, Located};
+use crate::position::Encoding;
+
+use super::Check;
+
 pub(crate) const FULL: &str = "textDocument/semanticTokens/full";
 pub(crate) const DELTA: &str = "textDocument/semanticTokens/full/delta";
 
@@ -108,6 +114,80 @@ impl Tokens {
             ));
         }
         Ok(())
+    }
+}
+
+impl Check<'_> {
+    /// Checks the start and end of every known token against the open document. One wrong length
+    /// moves all later tokens, so this stops at the first error and reports one clamped position.
+    pub(super) fn check_token_positions(&mut self, uri: &str) {
+        let encoding = self.protocol.encoding.unwrap_or(Encoding::Utf16);
+        let multiline = self.protocol.client_capabilities["textDocument"]["semanticTokens"]["multilineTokenSupport"]
+            == true;
+        let Some(tracked) = self.protocol.documents.get(uri).filter(|d| !d.lost) else {
+            return;
+        };
+        let text = &tracked.document.text;
+        let lines = document::lines(text);
+        let mut line = 0u64;
+        let mut character = 0u64;
+        // The byte offset of the previous token's start, or of the start of a new line.
+        let mut from = 0;
+        let mut clamped = None;
+        let mut error = None;
+        'tokens: for (i, token) in tracked.tokens.data.as_chunks::<5>().0.iter().enumerate() {
+            let [delta_line, delta_start, length, ..] = token.map(u64::from);
+            if delta_line > 0 {
+                line += delta_line;
+                character = 0;
+            }
+            let Some(&(start, end)) = usize::try_from(line).ok().and_then(|l| lines.get(l)) else {
+                error = Some((
+                    codes::POSITIONS_LINE_OUT_OF_RANGE,
+                    format!("{uri}: semantic token {i}: line {line} does not exist"),
+                ));
+                break;
+            };
+            if delta_line > 0 {
+                from = start;
+            }
+            character += delta_start;
+            for (side, units, at) in [
+                ("start", delta_start, character),
+                ("end", length, character + length),
+            ] {
+                match document::locate_in_span(text, (from, end), encoding, units) {
+                    Located::Exact(byte) if side == "start" => from = byte,
+                    Located::Clamped(byte) => {
+                        if side == "start" || !multiline {
+                            clamped.get_or_insert_with(|| {
+                                format!("{uri}: semantic token {i}: its {side}, character {at}, is past the end of line {line} in {encoding:?}")
+                            });
+                        }
+                        if side == "start" {
+                            from = byte;
+                            break;
+                        }
+                    }
+                    Located::SplitsChar => {
+                        error = Some((
+                            codes::POSITIONS_SPLITS_CHARACTER,
+                            format!(
+                                "{uri}: semantic token {i}: its {side}, character {at} on line {line}, is inside a character in {encoding:?}"
+                            ),
+                        ));
+                        break 'tokens;
+                    }
+                    Located::Exact(_) | Located::LineOutOfRange => {}
+                }
+            }
+        }
+        if let Some(message) = clamped {
+            self.warning(codes::POSITIONS_CHARACTER_PAST_LINE_END, message);
+        }
+        if let Some((code, message)) = error {
+            self.error(code, message);
+        }
     }
 }
 

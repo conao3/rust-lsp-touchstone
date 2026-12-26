@@ -162,11 +162,26 @@ pub(crate) fn locate_in(
     line: u64,
     character: u64,
 ) -> Located {
-    let Some(&(start, end)) = usize::try_from(line).ok().and_then(|l| lines.get(l)) else {
-        return Located::LineOutOfRange;
-    };
+    match usize::try_from(line).ok().and_then(|l| lines.get(l)) {
+        Some(&span) => locate_in_span(text, span, encoding, character),
+        None => Located::LineOutOfRange,
+    }
+}
+
+/// Locates a character counted from the start of `span`, a byte range inside one line.
+pub(crate) fn locate_in_span(
+    text: &str,
+    (start, end): (usize, usize),
+    encoding: Encoding,
+    character: u64,
+) -> Located {
     let content = &text[start..end];
     let character = u32::try_from(character).unwrap_or(u32::MAX);
+    // A character has at least one code unit, so the rest of a long line cannot matter.
+    let content = content
+        .char_indices()
+        .nth((character as usize).saturating_add(1))
+        .map_or(content, |(i, _)| &content[..i]);
     let byte = |chars: usize| {
         start
             + content

@@ -795,14 +795,21 @@ impl Check<'_> {
             && let Some(doc) = self.protocol.documents.get_mut(uri)
             && Some(doc.document.version) == pending.document_version
         {
-            if let Err(message) = doc.tokens.observe(
+            let observed = doc.tokens.observe(
                 &pending.method,
                 &pending.params,
                 &value["result"],
                 pending.seq,
                 seq,
-            ) {
-                self.error(codes::SEMANTIC_TOKENS_INVALID, format!("{uri}: {message}"));
+            );
+            match observed {
+                Err(message) => {
+                    self.error(codes::SEMANTIC_TOKENS_INVALID, format!("{uri}: {message}"));
+                }
+                Ok(()) if matches!(pending.method.as_str(), semantic::FULL | semantic::DELTA) => {
+                    self.check_token_positions(uri);
+                }
+                Ok(()) => {}
             }
             let uri = uri.to_string();
             self.check_ranges_in(&value["result"], Some(&uri), Some(&uri), "/result");

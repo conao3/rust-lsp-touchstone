@@ -22,6 +22,8 @@ while read -r header; do
                 valid) result='{"edits":[{"start":0,"deleteCount":1,"data":[1]}]}' ;;
                 offset) result='{"edits":[{"start":1,"deleteCount":1,"data":[1]}]}' ;;
                 length) result='{"edits":[{"start":0,"deleteCount":2,"data":[1]}]}' ;;
+                bounds) result='{"edits":[{"start":5,"deleteCount":1}]}' ;;
+                overlap) result='{"edits":[{"start":0,"deleteCount":2,"data":[1,0]},{"start":1,"deleteCount":1,"data":[0]}]}' ;;
                 fallback) result='{"data":[1,0,1,0,0]}' ;;
             esac
             ;;

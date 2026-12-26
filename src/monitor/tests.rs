@@ -1103,3 +1103,95 @@ fn server_exit_without_exit_prefers_server_message_over_stderr() {
     assert_eq!(flagged.len(), 1);
     assert_eq!(flagged[0].direction, Direction::ServerToClient);
 }
+
+const TOKENS: &str = "textDocument/semanticTokens/full";
+
+/// Opens "a", "😀b" and an empty line, and answers a full request and a delta to `data`.
+fn token_findings(client: Value, encoding: &str, data: Value) -> [Vec<&'static str>; 2] {
+    let mut f = Fixture::new(
+        client,
+        json!({
+            "positionEncoding": encoding,
+            "textDocumentSync": 2,
+            "semanticTokensProvider": {
+                "legend": {"tokenTypes": ["variable"], "tokenModifiers": []},
+                "full": {"delta": true}
+            }
+        }),
+    );
+    f.open("a\n😀b\n");
+    let document = json!({"uri": "file:///a"});
+    f.client_request(TOKENS, json!({"textDocument": document}));
+    let id = f.next_id;
+    let full =
+        f.server(json!({"jsonrpc": "2.0", "id": id, "result": {"resultId": "1", "data": data}}));
+    f.client_request(TOKENS, json!({"textDocument": document}));
+    let id = f.next_id;
+    f.server(json!({"jsonrpc": "2.0", "id": id, "result": {"resultId": "2", "data": []}}));
+    f.client_request(
+        "textDocument/semanticTokens/full/delta",
+        json!({"textDocument": document, "previousResultId": "2"}),
+    );
+    let id = f.next_id;
+    let edits = json!([{"start": 0, "deleteCount": 0, "data": data}]);
+    let delta = f.server(json!({"jsonrpc": "2.0", "id": id, "result": {"edits": edits}}));
+    [full, delta]
+}
+
+#[test]
+fn semantic_tokens_are_checked_against_the_document() {
+    let client = |multiline: bool| {
+        json!({
+            "general": {"positionEncodings": ["utf-8", "utf-16", "utf-32"]},
+            "textDocument": {"semanticTokens": {
+                "requests": {"full": {"delta": true}},
+                "tokenTypes": ["variable"],
+                "tokenModifiers": [],
+                "formats": ["relative"],
+                "multilineTokenSupport": multiline
+            }}
+        })
+    };
+    let splits = "positions/splits-character";
+    let past = "positions/character-past-line-end";
+    let cases = [
+        (
+            "utf-16",
+            json!([0, 0, 1, 0, 0, 1, 0, 2, 0, 0, 0, 2, 1, 0, 0]),
+            vec![],
+        ),
+        ("utf-8", json!([1, 0, 4, 0, 0, 0, 4, 1, 0, 0]), vec![]),
+        ("utf-32", json!([1, 0, 1, 0, 0, 0, 1, 1, 0, 0]), vec![]),
+        // UTF-32 lengths where UTF-16 was negotiated.
+        (
+            "utf-16",
+            json!([1, 0, 1, 0, 0, 0, 1, 1, 0, 0]),
+            vec![splits],
+        ),
+        ("utf-16", json!([1, 1, 1, 0, 0]), vec![splits]),
+        // UTF-8 lengths where UTF-16 was negotiated.
+        ("utf-16", json!([1, 0, 4, 0, 0, 0, 4, 1, 0, 0]), vec![past]),
+        ("utf-16", json!([0, 2, 1, 0, 0, 0, 9, 9, 0, 0]), vec![past]),
+        (
+            "utf-16",
+            json!([0, 0, 9, 0, 0, 1, 1, 1, 0, 0]),
+            vec![past, splits],
+        ),
+        ("utf-16", json!([2, 0, 0, 0, 0]), vec![]),
+        (
+            "utf-16",
+            json!([3, 0, 1, 0, 0]),
+            vec!["positions/line-out-of-range"],
+        ),
+    ];
+    for (encoding, data, expected) in cases {
+        for found in token_findings(client(false), encoding, data.clone()) {
+            assert_eq!(found, expected, "{encoding} {data}");
+        }
+    }
+    // A client with multilineTokenSupport takes a length that goes on to the next line.
+    let [full, delta] = token_findings(client(true), "utf-16", json!([0, 0, 3, 0, 0]));
+    assert_eq!((full, delta), (vec![], vec![]));
+    let [full, _] = token_findings(client(true), "utf-16", json!([0, 2, 1, 0, 0]));
+    assert_eq!(full, vec![past]);
+}

@@ -13,8 +13,9 @@ proxy, a strict client and a strict server sharing one set of rules.
 - `src/codes.rs`: the constants of every finding code. No other module spells a code out.
 - `src/monitor/`: the message log of one session and every check on it. `mod.rs` has the log, its
   retention limits, pairing and cancellation; `lifecycle.rs`, `capability.rs` (types and
-  capabilities), `sync.rs` (the mirror of open documents and positions from the server) and
-  `progress.rs` have the checks of their area; `record.rs` writes the record. Every mode sends every message it reads or writes through `Monitor::observe` before
+  capabilities), `sync.rs` (the mirror of open documents and positions from the server),
+  `semantic.rs` (semantic token deltas and token positions) and `progress.rs` have the checks of
+  their area; `record.rs` writes the record. Every mode sends every message it reads or writes through `Monitor::observe` before
   forwarding it, so a response is never logged before its request.
 - `src/model.rs`: the embedded meta model, its message definitions and capability bindings, and
   the type validator.
@@ -52,6 +53,7 @@ proxy, a strict client and a strict server sharing one set of rules.
   place of `--record-file` and `LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS` in place of
   `--probe-undeclared-requests`, and uses its process id as the session id. `tests/check.rs` runs
   the commands end to end.
+- `src/scoreboard.rs`: `scoreboard`, which writes dated reports as Markdown, static HTML and JSON.
 - `action.yml`: the composite GitHub Action around `check`; `.github/workflows/action.yml` runs it
   through `uses: $/` on the strict server and on opencode.
 - `docs/agents.md` and `tests/agents/`: the opencode and Claude Code configurations that start the
