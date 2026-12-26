@@ -49,6 +49,7 @@
                 ./spec
                 ./src
                 ./tests/agents/sample.tch
+                ./tests/fixtures
                 (pkgs.lib.fileset.fileFilter (file: file.hasExt "rs") ./tests)
                 ./ui
               ];
