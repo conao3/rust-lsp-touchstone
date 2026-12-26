@@ -59,6 +59,8 @@ pub struct FrameReader<R> {
     inner: R,
     offset: u64,
     limits: Limits,
+    /// The findings of a frame that then failed.
+    unreported: Vec<Finding>,
 }
 
 impl<R: BufRead> FrameReader<R> {
@@ -71,12 +73,34 @@ impl<R: BufRead> FrameReader<R> {
             inner,
             offset: 0,
             limits,
+            unreported: Vec::new(),
         }
     }
 
+    /// Reads the next frame. After a [`FramingError::Fatal`], [`FrameReader::take_findings`] has
+    /// what was found in the same frame before.
     pub fn read_frame(&mut self) -> Result<Option<Frame>, FramingError> {
-        let start = self.offset;
         let mut findings = Vec::new();
+        let result = self.read_frame_into(&mut findings);
+        if let Err(FramingError::Fatal(fatal)) = &result {
+            // Conflicting lengths are one mistake, found twice on the same line.
+            findings.retain(|f| (f.code, f.offset) != (fatal.code, fatal.offset));
+        }
+        self.unreported = findings;
+        result
+    }
+
+    /// Takes the findings of the frame the last [`FrameReader::read_frame`] failed on, without
+    /// the fatal one, in the order they were found.
+    pub fn take_findings(&mut self) -> Vec<Finding> {
+        std::mem::take(&mut self.unreported)
+    }
+
+    fn read_frame_into(
+        &mut self,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Option<Frame>, FramingError> {
+        let start = self.offset;
         let mut content_length: Option<usize> = None;
         let mut content_type_seen = false;
         let mut lines = 0usize;
@@ -216,7 +240,7 @@ impl<R: BufRead> FrameReader<R> {
                     ));
                 }
                 content_type_seen = true;
-                check_content_type(value, line_offset, &mut findings);
+                check_content_type(value, line_offset, findings);
             } else {
                 findings.push(Finding::new(
                     Severity::Warning,
@@ -294,7 +318,7 @@ impl<R: BufRead> FrameReader<R> {
             offset: start,
             content_length,
             body,
-            findings,
+            findings: std::mem::take(findings),
         }))
     }
 }
@@ -408,6 +432,32 @@ mod tests {
     fn missing_content_length_is_fatal() {
         let (_, err) = read_all(b"Content-Type: application/vscode-jsonrpc\r\n\r\n{}");
         assert_eq!(fatal_code(err), "framing/missing-content-length");
+    }
+
+    #[test]
+    fn a_fatal_finding_keeps_the_earlier_ones_of_its_frame() {
+        let earlier = |input: &[u8]| {
+            let mut reader = FrameReader::new(input);
+            while let Ok(Some(_)) = reader.read_frame() {}
+            let findings = reader.take_findings();
+            assert!(reader.take_findings().is_empty());
+            findings.iter().map(|f| f.code).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            earlier(b"Content-Length:5\r\n\r\n"),
+            ["framing/header-field-separator"]
+        );
+        assert_eq!(
+            earlier(b"X-Foo: 1\r\nContent-Length: 5x\r\n\r\n"),
+            [
+                "framing/unknown-header-field",
+                "framing/content-length-not-a-number"
+            ]
+        );
+        // The findings of a frame that was read belong to that frame only.
+        assert!(earlier(b"X-Foo: 1\r\nContent-Length: 2\r\n\r\n{}").is_empty());
+        // Two lengths that conflict are reported once, by the fatal finding.
+        assert!(earlier(b"Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}").is_empty());
     }
 
     #[test]

@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
-      - run: nix develop --command make check-editors
+      - run: make check-editors
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:

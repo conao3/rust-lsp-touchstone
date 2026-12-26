@@ -339,6 +339,104 @@ fn a_server_that_exits_early_is_scored() {
 }
 
 #[test]
+fn a_server_that_dies_at_startup_is_scored_with_its_last_stderr_line() {
+    let dir = scratch("dies-at-startup");
+    let record = dir.join("record.ndjson");
+    for script in [
+        "echo last >&2; exit 1",
+        "seq 2000 >&2; echo last >&2; exit 1",
+        "exec 0<&-; sleep 0.1; echo last >&2; exit 1",
+    ] {
+        let (code, report) = run(&[
+            "check",
+            "check-server",
+            "--record-file",
+            record.to_str().unwrap(),
+            "--server-command-args",
+            "sh",
+            "-c",
+            script,
+        ]);
+        assert_eq!(code, Some(254), "{script}: {report:#}");
+        assert_eq!(report["CommandExitCode"], 1);
+        assert_eq!(report["Sessions"][0]["EndedBy"], "server");
+        assert_eq!(report["Errors"], 1);
+        assert!(
+            codes(&report).contains(&(1, "jsonrpc/request-never-answered".into(), "record".into())),
+            "{report:#}"
+        );
+        let lines = fs::read_to_string(&record).unwrap();
+        assert!(
+            lines.lines().any(|line| {
+                let line: Value = serde_json::from_str(line).unwrap();
+                line["Direction"] == "server-stderr" && line["Body"] == "last"
+            }),
+            "{script}: the last stderr line is missing"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unanswered_request_holds_up_its_own_round_only() {
+    let dir = scratch("rounds");
+    let record = dir.join("record.ndjson");
+    // Answers initialize and shutdown, never hover.
+    let script = r#"
+        while read -r header; do
+            length=$(printf '%s' "$header" | tr -dc '0-9')
+            read -r _blank
+            request=$(dd bs=1 count="$length" 2>/dev/null)
+            case "$request" in
+                *'"method":"initialize"'*) body='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true}}}' ;;
+                *'"method":"shutdown"'*) body='{"jsonrpc":"2.0","id":3,"result":null}' ;;
+                *'"method":"exit"'*) exit 0 ;;
+                *) continue ;;
+            esac
+            printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body"
+        done
+    "#;
+    let (code, report) = run(&[
+        "check",
+        "check-server",
+        "--open-file",
+        "tests/agents/sample.tch",
+        "--record-file",
+        record.to_str().unwrap(),
+        "--timeout-seconds",
+        "2",
+        "--settle-seconds",
+        "0",
+        "--server-command-args",
+        "sh",
+        "-c",
+        script,
+    ]);
+    assert_eq!(code, Some(254), "{report:#}");
+    assert_eq!(report["Errors"], 1, "{report:#}");
+    assert_eq!(report["CounterpartFindings"], 0, "{report:#}");
+    assert_eq!(report["CommandExitCode"], 0);
+    let messages: Vec<Value> = fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let sent_at = |direction: &str, method: &str| {
+        messages
+            .iter()
+            .find(|m| m["Direction"] == direction && m["Method"] == method)
+            .and_then(|m| m["TimeMs"].as_f64())
+            .unwrap()
+    };
+    let hover = sent_at("client-to-server", "textDocument/hover");
+    let shutdown = sent_at("client-to-server", "shutdown");
+    assert!(shutdown - hover >= 1900.0, "the round of hover was cut");
+    let gap = sent_at("client-to-server", "exit") - sent_at("server-to-client", "shutdown");
+    assert!(gap < 1500.0, "exit waited {gap} ms for hover");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_client_that_does_not_exit_is_scored_at_its_timeout() {
     let dir = scratch("timeout");
     let record = dir.join("client.ndjson");
@@ -393,6 +491,32 @@ fn check_frames_takes_a_file_url_and_a_content_limit() {
     ]);
     assert_eq!(code, Some(254), "{result:#}");
     assert_eq!(result["Fatal"]["Code"], "framing/content-too-large");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_frames_reports_every_finding_of_a_frame_that_cannot_be_read() {
+    let dir = scratch("fatal-frame");
+    let stream = dir.join("stream.bin");
+    fs::write(&stream, "X-Foo: 1\r\nContent-Length:5\r\n\r\n[1,2]").unwrap();
+    let (code, result) = run(&[
+        "framing",
+        "check-frames",
+        "--input-file",
+        stream.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(254), "{result:#}");
+    assert_eq!(result["Frames"], json!([]));
+    assert_eq!(result["Fatal"]["Code"], "framing/missing-content-length");
+    let earlier = result["FindingsBeforeFatal"].as_array().unwrap();
+    let codes: Vec<_> = earlier.iter().map(|f| &f["Code"]).collect();
+    assert_eq!(
+        codes,
+        [
+            "framing/unknown-header-field",
+            "framing/header-field-separator"
+        ]
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

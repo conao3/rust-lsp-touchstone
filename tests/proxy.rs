@@ -78,6 +78,13 @@ fn a_server_ended_by_a_signal_gives_128_plus_the_signal() {
 }
 
 #[test]
+fn the_last_stderr_line_of_a_server_is_forwarded() {
+    let output = finish(proxy("seq 2000 >&2; echo last >&2; exit 1"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.ends_with(b"2000\nlast\n"), "{output:?}");
+}
+
+#[test]
 fn only_a_framing_violation_explains_a_254_on_stderr() {
     let marker =
         "lsp-touchstone: the framing from Server cannot be read further: framing/content-too-large";

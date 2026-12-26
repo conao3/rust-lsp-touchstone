@@ -4,9 +4,9 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,9 @@ const KILL_GRACE: Duration = Duration::from_millis(200);
 /// A longer stderr line is logged in parts of this many bytes.
 const STDERR_LINE_BYTES: usize = 64 * 1024;
 const KILL_POLL: Duration = Duration::from_millis(10);
+/// How long the rest of a server's stderr may take after the server exited. A process the server
+/// left behind can hold the pipe open for longer.
+const STDERR_GRACE: Duration = Duration::from_secs(1);
 
 pub struct SessionOptions {
     pub command: Vec<String>,
@@ -34,6 +37,32 @@ struct WriteJob {
     body: String,
     auto: bool,
     reply: Option<mpsc::Sender<io::Result<LoggedMessage>>>,
+}
+
+/// Tells whoever ends a session that the server's stderr was read to its end.
+#[derive(Default)]
+pub(crate) struct StderrEnd {
+    reached: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl StderrEnd {
+    pub(crate) fn reach(&self) {
+        *self.reached.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits until the end is reached, for [`STDERR_GRACE`] at most; later calls do not wait again.
+    /// Call it after the server exited and before [`Monitor::mark_exited`], which drops later
+    /// lines.
+    pub(crate) fn wait(&self) {
+        let reached = self.reached.lock().unwrap();
+        let (mut reached, _) = self
+            .changed
+            .wait_timeout_while(reached, STDERR_GRACE, |reached| !*reached)
+            .unwrap();
+        *reached = true;
+    }
 }
 
 enum ChildState {
@@ -51,6 +80,15 @@ struct SessionInner {
     /// Set when this client kills the server, so the session counts as ended by the client.
     killed: AtomicBool,
     closed: AtomicBool,
+    /// Set when no further message of the server can be read.
+    output_ended: AtomicBool,
+    stderr_end: StderrEnd,
+}
+
+/// The server's output streams before anything reads them.
+struct ServerOutput {
+    stdout: ChildStdout,
+    stderr: ChildStderr,
 }
 
 /// Control handle for a running client session. Dropping the last handle terminates the server.
@@ -243,6 +281,7 @@ impl SessionInner {
         } else {
             EndedBy::Server
         };
+        self.stderr_end.wait();
         self.monitor.mark_exited(status.code(), ended_by);
     }
 
@@ -324,11 +363,13 @@ impl SessionInner {
                 Ok(None) | Err(FramingError::Io(_)) => return,
                 Err(FramingError::Fatal(finding)) => {
                     let offset = finding.offset;
+                    let mut findings = reader.take_findings();
+                    findings.push(finding);
                     self.monitor.observe(
                         Direction::ServerToClient,
                         String::new(),
                         offset,
-                        vec![finding],
+                        findings,
                         false,
                     );
                     return;
@@ -410,6 +451,36 @@ impl Session {
         events: broadcast::Sender<Event>,
         record: Option<Arc<Mutex<File>>>,
     ) -> io::Result<Arc<Session>> {
+        let (session, output) = Self::launch(id, options, events, record)?;
+        session.read(output);
+        Ok(session)
+    }
+
+    /// Starts a session with a first request, which is logged even when the server exits at once:
+    /// reading the server, and with it noticing its exit, starts after the request was sent. The
+    /// second value is the outcome of sending it. The request must fit in a pipe, because a server
+    /// may write before it reads.
+    pub(crate) fn start_with_request(
+        id: u64,
+        options: SessionOptions,
+        events: broadcast::Sender<Event>,
+        record: Option<Arc<Mutex<File>>>,
+        method: &str,
+        params: Value,
+    ) -> io::Result<(Arc<Session>, io::Result<LoggedMessage>)> {
+        let (session, output) = Self::launch(id, options, events, record)?;
+        let sent = session.send_request(method, Some(params));
+        session.read(output);
+        Ok((session, sent))
+    }
+
+    /// Spawns the server and the thread that writes to it.
+    fn launch(
+        id: u64,
+        options: SessionOptions,
+        events: broadcast::Sender<Event>,
+        record: Option<Arc<Mutex<File>>>,
+    ) -> io::Result<(Arc<Session>, ServerOutput)> {
         let mut child = spawn(&options.command)?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("stdout is piped");
@@ -431,21 +502,38 @@ impl Session {
             next_request_id: AtomicI64::new(1),
             killed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            output_ended: AtomicBool::new(false),
+            stderr_end: StderrEnd::default(),
         });
 
         let writer = Arc::clone(&inner);
         thread::spawn(move || writer.writer_loop(stdin, rx));
 
-        let reader = Arc::clone(&inner);
+        let output = ServerOutput { stdout, stderr };
+        Ok((Arc::new(Session { inner }), output))
+    }
+
+    /// Starts the threads that read the server's output and notice its exit.
+    fn read(&self, output: ServerOutput) {
+        let ServerOutput { stdout, stderr } = output;
+        let reader = Arc::clone(&self.inner);
         thread::spawn(move || {
             reader.read_server(stdout);
+            reader.output_ended.store(true, Ordering::SeqCst);
             reader.wait_for_exit();
         });
 
-        let stderr_monitor = Arc::clone(&inner.monitor);
-        thread::spawn(move || read_stderr(&stderr_monitor, stderr, false));
+        let reader = Arc::clone(&self.inner);
+        thread::spawn(move || {
+            read_stderr(&reader.monitor, stderr, false);
+            reader.stderr_end.reach();
+        });
+    }
 
-        Ok(Arc::new(Session { inner }))
+    /// Whether no further message of the server can be read: its stdout ended, or its framing is
+    /// broken. Every message before that is logged.
+    pub(crate) fn output_ended(&self) -> bool {
+        self.inner.output_ended.load(Ordering::SeqCst)
     }
 
     pub fn monitor(&self) -> &Arc<Monitor> {
@@ -648,6 +736,17 @@ mod tests {
         assert_eq!(lines[2].len(), STDERR_LINE_BYTES - 1);
         assert_eq!(format!("{}{}", lines[2], lines[3]), long);
         assert_eq!(lines[4..], [exact.as_str(), "last"]);
+    }
+
+    #[test]
+    fn a_stderr_that_stays_open_does_not_hold_the_end_of_a_session() {
+        let end = StderrEnd::default();
+        let started = Instant::now();
+        end.wait();
+        assert!(started.elapsed() >= STDERR_GRACE);
+        let started = Instant::now();
+        end.wait();
+        assert!(started.elapsed() < STDERR_GRACE);
     }
 
     #[cfg(unix)]

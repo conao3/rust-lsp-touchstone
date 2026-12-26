@@ -32,6 +32,23 @@
           system,
           ...
         }:
+        let
+          checkTools =
+            (with pkgs; [
+              cargo
+              clippy
+              gnumake
+              jq
+              lean4
+              rust-analyzer
+              rustc
+              rustfmt
+            ])
+            ++ [
+              inputs'.leanfran.packages.leanfran
+              inputs'.leanfran.packages.cargo-leanfran
+            ];
+        in
         {
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "lsp-touchstone";
@@ -65,31 +82,30 @@
           };
 
           devShells.default = pkgs.mkShell {
-            packages =
-              (with pkgs; [
-                cargo
-                clippy
-                gnumake
-                jq
-                lean4
-                rust-analyzer
-                rustc
-                rustfmt
-              ])
-              ++ [
-                inputs'.leanfran.packages.leanfran
-                inputs'.leanfran.packages.cargo-leanfran
-                inputs.leankeel.packages.${system}.default
-              ];
+            packages = checkTools ++ [ inputs.leankeel.packages.${system}.default ];
+          };
+
+          # `make audit` does not call leankeel.
+          devShells.audit = pkgs.mkShell { packages = checkTools; };
+
+          # The crate builds from the committed cache without Lean.
+          devShells.build = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo
+              rustc
+            ];
           };
 
           devShells.editors = pkgs.mkShell {
-            inputsFrom = [ config.devShells.default ];
+            inputsFrom = [ config.devShells.build ];
             packages = with pkgs; [
               (emacs-nox.pkgs.withPackages (epkgs: [ epkgs.lsp-mode ]))
+              gnumake
               helix
+              jq
               neovim
               nodejs
+              rust-analyzer
               tmux
               vscodium
               xvfb-run

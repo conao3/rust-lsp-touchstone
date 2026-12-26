@@ -1,5 +1,7 @@
 //! The mirror of open documents, and the positions the server sends checked against it.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::codes;
@@ -108,10 +110,12 @@ impl Check<'_> {
                 continue;
             }
             let path = format!("/params/contentChanges/{i}/range");
-            match self.locate_range(&tracked.document.text, encoding, range, &path, "sync") {
+            let before = &tracked.document.text;
+            let lines = document::lines(before);
+            match self.locate_range(before, &lines, encoding, range, &path, "sync") {
                 Some((start, end)) => {
                     if let Some(length) = change["rangeLength"].as_u64() {
-                        let units = units(&tracked.document.text[start..end], encoding);
+                        let units = units(&before[start..end], encoding);
                         if units != length {
                             self.warning(
                                 codes::SYNC_RANGE_LENGTH_MISMATCH,
@@ -119,8 +123,7 @@ impl Check<'_> {
                             );
                         }
                     }
-                    tracked.document.text =
-                        document::replace(&tracked.document.text, start, end, text);
+                    tracked.document.text = document::replace(before, start, end, text);
                 }
                 None => tracked.lost = true,
             }
@@ -188,10 +191,12 @@ impl Check<'_> {
         );
     }
 
-    /// Locates a range in `text`; reports unusable positions and returns `None` for them.
+    /// Locates a range in `text`, whose lines are `lines`; reports unusable positions and returns
+    /// `None` for them.
     fn locate_range(
         &mut self,
         text: &str,
+        lines: &[(usize, usize)],
         encoding: Encoding,
         range: &Value,
         path: &str,
@@ -206,7 +211,7 @@ impl Check<'_> {
                 return None;
             };
             let at = format!("{path}/{end}");
-            bytes[i] = match document::locate(text, encoding, line, character) {
+            bytes[i] = match document::locate_in(text, lines, encoding, line, character) {
                 Located::Exact(b) => b,
                 Located::Clamped(b) => {
                     self.warning(
@@ -269,15 +274,18 @@ impl Check<'_> {
         let mut ranges = Vec::new();
         collect_ranges(value, context, origin, path, &mut ranges);
         let encoding = self.protocol.encoding.unwrap_or(Encoding::Utf16);
+        // One result can have thousands of ranges in the same document.
+        let mut texts = HashMap::new();
         for (uri, range, at) in ranges {
-            let Some(tracked) = self.protocol.documents.get(&uri) else {
-                continue;
-            };
-            if tracked.lost {
-                continue;
+            let text = texts.entry(uri).or_insert_with_key(|uri| {
+                let tracked = self.protocol.documents.get(uri).filter(|d| !d.lost)?;
+                let text = tracked.document.text.clone();
+                let lines = document::lines(&text);
+                Some((text, lines))
+            });
+            if let Some((text, lines)) = text {
+                self.locate_range(text, lines, encoding, &range, &at, "positions");
             }
-            let text = tracked.document.text.clone();
-            self.locate_range(&text, encoding, &range, &at, "positions");
         }
     }
 }
@@ -307,6 +315,12 @@ pub(super) fn collect_ranges(
     path: &str,
     out: &mut Vec<(String, Value, String)>,
 ) {
+    if is_range(value) {
+        if let Some(uri) = context {
+            out.push((uri.to_string(), value.clone(), path.to_string()));
+        }
+        return;
+    }
     match value {
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
@@ -330,11 +344,7 @@ pub(super) fn collect_ranges(
                 if ANY_PROPERTIES.contains(&key.as_str()) {
                     continue;
                 }
-                if is_range(item) {
-                    if let Some(uri) = scope {
-                        out.push((uri.to_string(), item.clone(), at));
-                    }
-                } else if key == "changes"
+                if key == "changes"
                     && let Some(changes) = item.as_object()
                 {
                     for (uri, edits) in changes {

@@ -293,6 +293,46 @@ fn server_positions_are_checked_against_the_document() {
 }
 
 #[test]
+fn ranges_in_arrays_and_bare_results_are_checked() {
+    let mut f = Fixture::new(
+        json!({}),
+        json!({"textDocumentSync": 1, "renameProvider": {"prepareProvider": true}, "linkedEditingRangeProvider": true}),
+    );
+    f.open("ab\ncd");
+    let params =
+        json!({"textDocument": {"uri": "file:///a"}, "position": {"line": 0, "character": 0}});
+    for (method, result, expected) in [
+        (
+            "textDocument/prepareRename",
+            range(9, 0, 9, 1),
+            vec!["/result/start: line 9 does not exist"],
+        ),
+        ("textDocument/prepareRename", range(0, 0, 0, 1), vec![]),
+        (
+            "textDocument/linkedEditingRange",
+            json!({"ranges": [range(0, 0, 0, 1), range(0, 0, 8, 1), range(7, 0, 7, 1)]}),
+            vec![
+                "/result/ranges/1/end: line 8 does not exist",
+                "/result/ranges/2/start: line 7 does not exist",
+            ],
+        ),
+    ] {
+        assert!(f.client_request(method, params.clone()).is_empty());
+        let id = f.next_id;
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let logged = f.monitor.observe(
+            Direction::ServerToClient,
+            answer.to_string(),
+            0,
+            Vec::new(),
+            false,
+        );
+        let messages: Vec<_> = logged.findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(messages, expected, "{method}");
+    }
+}
+
+#[test]
 fn progress_follows_the_proved_state_machine() {
     let mut f = Fixture::new(json!({"window": {"workDoneProgress": true}}), json!({}));
     let progress = |token: &str, kind: &str| {

@@ -41,10 +41,16 @@ pub struct Issue {
     pub message: String,
 }
 
+struct Structure {
+    definition: Value,
+    /// The properties with the inherited ones, collected on first use.
+    properties: OnceLock<Vec<Value>>,
+}
+
 pub struct Model {
     pub version: String,
     messages: BTreeMap<String, MessageDef>,
-    structures: HashMap<String, Value>,
+    structures: HashMap<String, Structure>,
     enumerations: HashMap<String, Value>,
     aliases: HashMap<String, Value>,
 }
@@ -109,7 +115,19 @@ impl Model {
                 .unwrap_or_default()
                 .to_string(),
             messages,
-            structures: by_name(&value, "structures")?,
+            structures: by_name(&value, "structures")?
+                .into_iter()
+                .map(|(name, definition)| {
+                    let properties = OnceLock::new();
+                    (
+                        name,
+                        Structure {
+                            definition,
+                            properties,
+                        },
+                    )
+                })
+                .collect(),
             enumerations: by_name(&value, "enumerations")?,
             aliases: by_name(&value, "typeAliases")?,
         })
@@ -212,8 +230,10 @@ impl Model {
             "reference" => {
                 let name = ty["name"].as_str().unwrap_or_default();
                 if let Some(structure) = self.structures.get(name) {
-                    let properties = self.properties(structure);
-                    self.check_object(&properties, value, path, issues);
+                    let properties = structure
+                        .properties
+                        .get_or_init(|| self.properties(&structure.definition));
+                    self.check_object(properties, value, path, issues);
                 } else if let Some(enumeration) = self.enumerations.get(name) {
                     self.check_enumeration(name, enumeration, value, path, issues);
                 } else if let Some(alias) = self.aliases.get(name) {
@@ -300,7 +320,7 @@ impl Model {
         for key in ["extends", "mixins"] {
             for parent in structure[key].as_array().into_iter().flatten() {
                 if let Some(parent) = parent["name"].as_str().and_then(|n| self.structures.get(n)) {
-                    properties.extend(self.properties(parent));
+                    properties.extend(self.properties(&parent.definition));
                 }
             }
         }

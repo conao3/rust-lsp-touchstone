@@ -234,6 +234,8 @@ enum FramingCommand {
 struct CheckFramesResult {
     frames: Vec<Frame>,
     fatal: Option<Finding>,
+    /// The other findings of the frame that ends with `fatal`.
+    findings_before_fatal: Vec<Finding>,
 }
 
 /// Seconds up to a day, so that a deadline is always a valid time.
@@ -262,6 +264,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--settle-seconds",
     "--shutdown-grace-seconds",
     "--max-content-bytes",
+    "--output-dir",
 ];
 
 fn normalize_args(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
@@ -555,6 +558,7 @@ fn check_frames(input_file: &Path, limits: Limits, output: Output) -> io::Result
     let mut result = CheckFramesResult {
         frames: Vec::new(),
         fatal: None,
+        findings_before_fatal: Vec::new(),
     };
     loop {
         match reader.read_frame() {
@@ -565,6 +569,7 @@ fn check_frames(input_file: &Path, limits: Limits, output: Output) -> io::Result
             }
             Ok(None) => break,
             Err(FramingError::Fatal(finding)) => {
+                result.findings_before_fatal = reader.take_findings();
                 result.fatal = Some(finding);
                 break;
             }
@@ -608,7 +613,8 @@ fn all_findings(result: &CheckFramesResult) -> Vec<&Finding> {
         .frames
         .iter()
         .flat_map(|frame| frame.findings.iter())
-        .chain(result.fatal.iter())
+        .chain(&result.findings_before_fatal)
+        .chain(&result.fatal)
         .collect()
 }
 
@@ -740,6 +746,10 @@ mod tests {
             OsString::from("--input-file"),
             OsString::from("help"),
         ]);
+        assert_eq!(kept.last().unwrap(), "help");
+
+        let directory = ["lsp-touchstone", "scoreboard", "--output-dir", "help"];
+        let kept = normalize_args(directory.map(OsString::from).to_vec());
         assert_eq!(kept.last().unwrap(), "help");
 
         let rewritten = normalize_args(vec![

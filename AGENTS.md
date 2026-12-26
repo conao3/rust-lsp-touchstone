@@ -40,6 +40,8 @@ proxy, a strict client and a strict server sharing one set of rules.
   `make check-editors` (eglot, lsp-mode, Neovim, Helix through tmux keystrokes, VS Code through
   VSCodium, `xvfb-run` and `@vscode/test-electron`). The editors live in the `editors` dev shell
   (`nix develop .#editors`); `tests/editors/vscode/node_modules` comes from `npm ci`.
+- `flake.nix`: the `default` dev shell has every tool. The CI jobs that need fewer use a smaller
+  one: `build` (cargo and rustc) and `audit` (no leankeel).
 - `tests/strict_pair.rs`: the strict client against the strict server; no message may have an
   error.
 - `src/check.rs`: scoring (`check check-client`, `check check-server`, `check check-record`). A

@@ -266,6 +266,8 @@ $ lsp-touchstone --output table framing check-frames --input-file /dev/stdin < r
 ```
 
 `check-frames` reads one direction of a recorded stream and reports the findings of each frame.
+A frame that cannot be read ends the report: `Fatal` has the reason and `FindingsBeforeFatal` what
+was found in that frame before.
 `--input-file` also takes the `file://<path>` form. `--output` takes `json` (default), `text` or
 `table`.
 

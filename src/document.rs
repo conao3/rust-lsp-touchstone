@@ -151,7 +151,17 @@ pub fn replace(text: &str, start: usize, end: usize, insert: &str) -> String {
 }
 
 pub fn locate(text: &str, encoding: Encoding, line: u64, character: u64) -> Located {
-    let lines = lines(text);
+    locate_in(text, &lines(text), encoding, line, character)
+}
+
+/// [`locate`] with the [`lines`] of `text`, for many positions in one text.
+pub(crate) fn locate_in(
+    text: &str,
+    lines: &[(usize, usize)],
+    encoding: Encoding,
+    line: u64,
+    character: u64,
+) -> Located {
     let Some(&(start, end)) = usize::try_from(line).ok().and_then(|l| lines.get(l)) else {
         return Located::LineOutOfRange;
     };

@@ -133,11 +133,13 @@ impl<W: Write> Server<W> {
                 Err(FramingError::Io(err)) => return Err(err),
                 Err(FramingError::Fatal(finding)) => {
                     let offset = finding.offset;
+                    let mut findings = reader.take_findings();
+                    findings.push(finding);
                     self.monitor.observe(
                         Direction::ClientToServer,
                         String::new(),
                         offset,
-                        vec![finding],
+                        findings,
                         false,
                     );
                     return Ok(1);

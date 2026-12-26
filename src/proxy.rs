@@ -17,7 +17,9 @@ use tokio::sync::broadcast;
 use crate::finding::Finding;
 use crate::framing::{FrameReader, FramingError, Limits};
 use crate::monitor::{Direction, EndedBy, Monitor, Retention};
-use crate::session::{read_stderr, reap_process_group, spawn, terminate_child, write_frame};
+use crate::session::{
+    StderrEnd, read_stderr, reap_process_group, spawn, terminate_child, write_frame,
+};
 use crate::web::{self, AppState, UiMode};
 
 pub struct ProxyOptions {
@@ -92,9 +94,14 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
             let _ = done.send((direction, end));
         });
     }
+    let stderr_end = Arc::new(StderrEnd::default());
     {
         let monitor = Arc::clone(&monitor);
-        thread::spawn(move || read_stderr(&monitor, server_stderr, true));
+        let stderr_end = Arc::clone(&stderr_end);
+        thread::spawn(move || {
+            read_stderr(&monitor, server_stderr, true);
+            stderr_end.reach();
+        });
     }
     {
         let monitor = Arc::clone(&monitor);
@@ -124,6 +131,7 @@ pub fn run(options: ProxyOptions) -> io::Result<i32> {
             terminate_child(&mut child).ok()
         }
     };
+    stderr_end.wait();
     monitor.mark_exited(
         status.and_then(|s| s.code()),
         ended_by.unwrap_or(EndedBy::Server),
@@ -247,13 +255,9 @@ fn forward(
             Err(FramingError::Io(err)) => return ForwardEnd::Read(err),
             Err(FramingError::Fatal(finding)) => {
                 let offset = finding.offset;
-                monitor.observe(
-                    direction,
-                    String::new(),
-                    offset,
-                    vec![finding.clone()],
-                    false,
-                );
+                let mut findings = reader.take_findings();
+                findings.push(finding.clone());
+                monitor.observe(direction, String::new(), offset, findings, false);
                 return ForwardEnd::InvalidFraming(finding);
             }
         }

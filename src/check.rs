@@ -41,6 +41,9 @@ pub const PROBE_ENV: &str = "LSP_TOUCHSTONE_PROBE_UNDECLARED_REQUESTS";
 /// The environment variable that carries `--max-content-bytes` to `server run-server`.
 pub const MAX_CONTENT_BYTES_ENV: &str = "LSP_TOUCHSTONE_MAX_CONTENT_BYTES";
 
+/// How long a server that closed its streams may take to exit before it is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
 /// The side a report scores, or the side a finding is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -541,21 +544,32 @@ fn client_capabilities() -> Value {
     })
 }
 
-/// Waits until every request the client sent is answered, the server exits, or `timeout` passes.
-fn wait_answered(session: &Session, timeout: Duration) {
+/// Waits for the responses to the requests sent since the last round, which `waited` keeps as the
+/// seq of the last request waited for. Stops when no response can come anymore, or at `timeout`.
+fn wait_round(session: &Session, waited: &mut u64, timeout: Duration) {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if session.info().state == SessionState::Exited {
-            return;
-        }
-        let messages = session.messages(None);
-        let answered = messages
+    let round = *waited;
+    loop {
+        let ended = session.output_ended() || session.info().state == SessionState::Exited;
+        let messages = session.messages(Some(round));
+        let mut answered = true;
+        for request in messages
             .iter()
             .filter(|m| m.direction == Direction::ClientToServer && m.kind == Some(Kind::Request))
-            .all(|request| messages.iter().any(|m| m.paired_seq == Some(request.seq)));
-        if answered {
+        {
+            *waited = request.seq;
+            answered &= messages.iter().any(|m| m.paired_seq == Some(request.seq));
+        }
+        if answered || ended || Instant::now() >= deadline {
             return;
         }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_exited(session: &Session, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while session.info().state != SessionState::Exited && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -573,13 +587,14 @@ fn probe_tokens(
     document: &Value,
     text: &str,
     sync: &Value,
+    waited: &mut u64,
     timeout: Duration,
 ) -> io::Result<()> {
     let params = json!({"textDocument": document});
     let Some(full) = try_send(session, |s| s.send_request(FULL, Some(params.clone())))? else {
         return Ok(());
     };
-    wait_answered(session, timeout);
+    wait_round(session, waited, timeout);
     let Some(body) = response(session, full.seq) else {
         return Ok(());
     };
@@ -609,7 +624,7 @@ fn probe_tokens(
     }
     let delta = json!({"textDocument":document,"previousResultId":id});
     if let Some(request) = try_send(session, |s| s.send_request(DELTA, Some(delta)))? {
-        wait_answered(session, timeout);
+        wait_round(session, waited, timeout);
         if response(session, request.seq).is_some_and(|r| r["result"].is_object()) {
             try_send(session, |s| s.send_request(FULL, Some(params)))?;
         }
@@ -634,8 +649,10 @@ fn try_send<T>(
 fn drive_after_initialize(
     session: &Session,
     initialize_seq: u64,
+    init: &Value,
     options: &ServerCheck,
 ) -> io::Result<()> {
+    let mut waited = initialize_seq;
     if try_send(session, |s| {
         s.send_notification("initialized", Some(json!({})))
     })?
@@ -643,7 +660,6 @@ fn drive_after_initialize(
     {
         return Ok(());
     }
-    let init = response(session, initialize_seq).unwrap_or_default();
     let caps = &init["result"]["capabilities"];
     let declares = |key: &str| !caps[key].is_null() && caps[key] != false;
     for path in &options.open_files {
@@ -677,7 +693,7 @@ fn drive_after_initialize(
             return Ok(());
         }
         if caps["semanticTokensProvider"]["full"]["delta"] == true {
-            wait_answered(session, options.timeout);
+            wait_round(session, &mut waited, options.timeout);
             probe_tokens(
                 session,
                 &document,
@@ -685,23 +701,21 @@ fn drive_after_initialize(
                     .as_str()
                     .unwrap_or_default(),
                 &caps["textDocumentSync"],
+                &mut waited,
                 options.timeout,
             )?;
         }
     }
-    wait_answered(session, options.timeout);
+    wait_round(session, &mut waited, options.timeout);
     thread::sleep(options.settle);
     if try_send(session, |s| s.send_request("shutdown", None))?.is_none() {
         return Ok(());
     }
-    wait_answered(session, options.timeout);
+    wait_round(session, &mut waited, options.timeout);
     if try_send(session, |s| s.send_notification("exit", None))?.is_none() {
         return Ok(());
     }
-    let deadline = Instant::now() + options.timeout;
-    while session.info().state != SessionState::Exited && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_exited(session, options.timeout);
     Ok(())
 }
 
@@ -711,7 +725,14 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
     let record = fresh_record(&options.record_file)?;
     let file = File::options().append(true).open(&record)?;
     let (events, _keep) = broadcast::channel(4096);
-    let session = Session::start(
+    let root = url::Url::from_directory_path(std::env::current_dir()?).map_err(|()| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the working directory is not an absolute path",
+        )
+    })?;
+    let root = root.as_str().trim_end_matches('/');
+    let (session, initialize) = Session::start_with_request(
         1,
         SessionOptions {
             command: options.command.clone(),
@@ -720,25 +741,29 @@ pub fn check_server(options: &ServerCheck) -> io::Result<Report> {
         },
         events,
         Some(Arc::new(Mutex::new(file))),
-    )?;
-    let root = url::Url::from_directory_path(std::env::current_dir()?).map_err(|()| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the working directory is not an absolute path",
-        )
-    })?;
-    let root = root.as_str().trim_end_matches('/');
-    let initialize = session.send_request(
         "initialize",
-        Some(json!({
+        json!({
             "processId": std::process::id(),
             "rootUri": root,
             "workspaceFolders": [{"uri": root, "name": "root"}],
             "capabilities": client_capabilities(),
-        })),
+        }),
     )?;
-    wait_answered(&session, options.timeout);
-    drive_after_initialize(&session, initialize.seq, options)?;
+    let initialize_seq = match initialize {
+        Ok(request) => Some(request.seq),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => None,
+        Err(err) => return Err(err),
+    };
+    if let Some(seq) = initialize_seq {
+        wait_round(&session, &mut 0, options.timeout);
+        if let Some(init) = response(&session, seq) {
+            drive_after_initialize(&session, seq, &init, options)?;
+        }
+    }
+    if initialize_seq.is_none() || session.output_ended() {
+        // Let a server that closed its streams exit on its own, so the record says who ended it.
+        wait_exited(&session, options.timeout.min(EXIT_GRACE));
+    }
     session.kill()?;
     session.monitor().check_record_ok()?;
     let mut report = score_record(&record, Party::Server)?;
