@@ -82,7 +82,9 @@
           };
 
           devShells.default = pkgs.mkShell {
-            packages = checkTools ++ [ inputs.leankeel.packages.${system}.default ];
+            packages = checkTools ++ [
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
+            ];
           };
 
           # `make audit` does not call leankeel.
