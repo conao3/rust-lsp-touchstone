@@ -30,11 +30,11 @@ pub(crate) unsafe fn l_proved_replaceRange(
     let mut x_7: Obj = rt::lean_box(0);
     let mut x_8: Obj = rt::lean_box(0);
     __frame.transfer(x_1);
-    x_5 = rt::lean_string_data(x_1);
+    x_5 = l_String_toListImpl(x_1);
     __frame.own(x_5, 1);
     rt::check_pending_panic();
     __frame.transfer(x_4);
-    x_6 = rt::lean_string_data(x_4);
+    x_6 = l_String_toListImpl(x_4);
     __frame.own(x_6, 1);
     rt::check_pending_panic();
     __frame.transfer(x_5);
@@ -50,6 +50,342 @@ pub(crate) unsafe fn l_proved_replaceRange(
     rt::check_pending_panic();
     __frame.transfer(x_8);
     return x_8;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_String_toListImpl(mut x_1: Obj) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_1, 1);
+    let mut x_2: Obj = rt::lean_box(0);
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: Obj = rt::lean_box(0);
+    x_2 = rt::lean_unsigned_to_nat(0u32);
+    __frame.own(x_2, 1);
+    x_3 = rt::lean_string_utf8_byte_size(x_1);
+    __frame.own(x_3, 1);
+    rt::check_pending_panic();
+    rt::lean_inc_ref(x_1);
+    __frame.own(x_1, 1);
+    __frame.transfer(x_1);
+    __frame.transfer(x_2);
+    __frame.transfer(x_3);
+    x_4 = rt::lean_alloc_ctor(0, 3, 0 * core::mem::size_of::<usize>() as u32 + 0);
+    rt::lean_ctor_set(x_4, 0, x_1);
+    rt::lean_ctor_set(x_4, 1, x_2);
+    rt::lean_ctor_set(x_4, 2, x_3);
+    __frame.own(x_4, 1);
+    x_5 = l_String_Slice_revPositions(x_4);
+    __frame.own(x_5, 1);
+    rt::check_pending_panic();
+    x_6 = rt::lean_box(0);
+    __frame.own(x_6, 1);
+    __frame.transfer(x_5);
+    __frame.transfer(x_6);
+    x_7 = l___private_Init_WFExtrinsicFix_0__WellFounded_opaqueFix_u2082___at___00String_toListImpl_spec__0___redArg(x_4, x_1, x_5, x_6);
+    __frame.own(x_7, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_1);
+    rt::lean_dec_ref(x_1);
+    __frame.transfer(x_4);
+    rt::lean_dec_ref(x_4);
+    __frame.transfer(x_7);
+    return x_7;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_String_Slice_revPositions(mut x_1: Obj) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_2: Obj = rt::lean_box(0);
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    x_2 = rt::lean_ctor_get(x_1, 1);
+    x_3 = rt::lean_ctor_get(x_1, 2);
+    x_4 = rt::lean_nat_sub(x_3, x_2);
+    __frame.own(x_4, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_4);
+    return x_4;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l___private_Init_WFExtrinsicFix_0__WellFounded_opaqueFix_u2082___at___00String_toListImpl_spec__0___redArg(
+    mut x_1: Obj,
+    mut x_2: Obj,
+    mut x_3: Obj,
+    mut x_4: Obj,
+) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_3, 1);
+    __frame.own(x_4, 1);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: u8 = 0;
+    let mut x_7: Obj = rt::lean_box(0);
+    let mut x_8: Obj = rt::lean_box(0);
+    let mut x_9: Obj = rt::lean_box(0);
+    let mut x_10: u32 = 0;
+    let mut x_11: Obj = rt::lean_box(0);
+    let mut x_12: Obj = rt::lean_box(0);
+    let mut x_13: Obj = rt::lean_box(0);
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => {
+                x_5 = rt::lean_unsigned_to_nat(0u32);
+                __frame.own(x_5, 1);
+                x_6 = rt::lean_nat_dec_eq(x_3, x_5);
+                rt::check_pending_panic();
+                match x_6 as u32 {
+                    0 => {
+                        x_7 = rt::lean_unsigned_to_nat(1u32);
+                        __frame.own(x_7, 1);
+                        x_8 = rt::lean_nat_sub(x_3, x_7);
+                        __frame.own(x_8, 1);
+                        rt::check_pending_panic();
+                        __frame.transfer(x_3);
+                        rt::lean_dec(x_3);
+                        __frame.transfer(x_8);
+                        x_9 = l_String_Slice_posLE(x_1, x_8);
+                        __frame.own(x_9, 1);
+                        rt::check_pending_panic();
+                        x_10 = rt::lean_string_utf8_get_fast(x_2, x_9);
+                        rt::check_pending_panic();
+                        x_11 = rt::lean_box_uint32(x_10);
+                        __frame.own(x_11, 1);
+                        __frame.transfer(x_11);
+                        __frame.transfer(x_4);
+                        x_12 =
+                            rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
+                        rt::lean_ctor_set(x_12, 0, x_11);
+                        rt::lean_ctor_set(x_12, 1, x_4);
+                        __frame.own(x_12, 1);
+                        {
+                            let t_0 = x_1;
+                            let t_1 = x_2;
+                            let t_2 = x_9;
+                            let t_3 = x_12;
+                            x_1 = t_0;
+                            x_2 = t_1;
+                            x_3 = t_2;
+                            x_4 = t_3;
+                        }
+                        __blk = 0;
+                        continue 'body;
+                    }
+                    1 => {
+                        __frame.transfer(x_3);
+                        rt::lean_dec(x_3);
+                        __frame.transfer(x_4);
+                        return x_4;
+                    }
+                    _ => rt::lean_internal_panic_unreachable(),
+                }
+            }
+            _ => rt::lean_internal_panic_unreachable(),
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_String_Slice_posLE(mut x_1: Obj, mut x_2: Obj) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    __frame.own(x_2, 1);
+    let mut x_3: u8 = 0;
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut __blk: u32 = 0;
+    'body: loop {
+        match __blk {
+            0 => {
+                x_3 = l_String_Pos_Raw_isValidForSlice(x_1, x_2);
+                rt::check_pending_panic();
+                match x_3 as u32 {
+                    0 => {
+                        x_4 = rt::lean_unsigned_to_nat(1u32);
+                        __frame.own(x_4, 1);
+                        x_5 = rt::lean_nat_sub(x_2, x_4);
+                        __frame.own(x_5, 1);
+                        rt::check_pending_panic();
+                        __frame.transfer(x_2);
+                        rt::lean_dec(x_2);
+                        {
+                            let t_0 = x_1;
+                            let t_1 = x_5;
+                            x_1 = t_0;
+                            x_2 = t_1;
+                        }
+                        __blk = 0;
+                        continue 'body;
+                    }
+                    1 => {
+                        __frame.transfer(x_2);
+                        return x_2;
+                    }
+                    _ => rt::lean_internal_panic_unreachable(),
+                }
+            }
+            _ => rt::lean_internal_panic_unreachable(),
+        }
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_String_Pos_Raw_isValidForSlice(mut x_1: Obj, mut x_2: Obj) -> u8 {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: Obj = rt::lean_box(0);
+    let mut x_8: Obj = rt::lean_box(0);
+    let mut x_9: u8 = 0;
+    let mut x_10: u8 = 0;
+    let mut x_11: Obj = rt::lean_box(0);
+    let mut x_12: u8 = 0;
+    let mut x_13: u8 = 0;
+    let mut x_14: u8 = 0;
+    let mut x_15: u8 = 0;
+    let mut x_16: u8 = 0;
+    let mut x_17: u8 = 0;
+    let mut x_18: u8 = 0;
+    let mut x_19: u8 = 0;
+    let mut x_20: u8 = 0;
+    let mut x_21: u8 = 0;
+    let mut x_22: u8 = 0;
+    let mut x_23: u8 = 0;
+    let mut x_24: u8 = 0;
+    let mut x_25: u8 = 0;
+    let mut x_26: u8 = 0;
+    x_3 = rt::lean_ctor_get(x_1, 0);
+    x_4 = rt::lean_ctor_get(x_1, 1);
+    x_5 = rt::lean_ctor_get(x_1, 2);
+    x_6 = rt::lean_nat_sub(x_5, x_4);
+    __frame.own(x_6, 1);
+    rt::check_pending_panic();
+    x_7 = rt::lean_unsigned_to_nat(1u32);
+    __frame.own(x_7, 1);
+    x_8 = rt::lean_nat_add(x_2, x_7);
+    __frame.own(x_8, 1);
+    rt::check_pending_panic();
+    x_9 = rt::lean_nat_dec_le(x_8, x_6);
+    rt::check_pending_panic();
+    __frame.transfer(x_8);
+    rt::lean_dec(x_8);
+    match x_9 as u32 {
+        0 => {
+            x_10 = rt::lean_nat_dec_eq(x_2, x_6);
+            rt::check_pending_panic();
+            __frame.transfer(x_6);
+            rt::lean_dec(x_6);
+            return x_10;
+        }
+        1 => {
+            __frame.transfer(x_6);
+            rt::lean_dec(x_6);
+            x_11 = rt::lean_nat_add(x_4, x_2);
+            __frame.own(x_11, 1);
+            rt::check_pending_panic();
+            __frame.transfer(x_11);
+            x_12 = rt::lean_string_get_byte_fast(x_3, x_11);
+            rt::check_pending_panic();
+            x_13 = 128u8;
+            x_14 = rt::lean_uint8_land(x_12, x_13);
+            rt::check_pending_panic();
+            x_15 = 0u8;
+            x_16 = rt::lean_uint8_dec_eq(x_14, x_15);
+            rt::check_pending_panic();
+            match x_16 as u32 {
+                0 => {
+                    x_17 = 224u8;
+                    x_18 = rt::lean_uint8_land(x_12, x_17);
+                    rt::check_pending_panic();
+                    x_19 = 192u8;
+                    x_20 = rt::lean_uint8_dec_eq(x_18, x_19);
+                    rt::check_pending_panic();
+                    match x_20 as u32 {
+                        0 => {
+                            x_21 = 240u8;
+                            x_22 = rt::lean_uint8_land(x_12, x_21);
+                            rt::check_pending_panic();
+                            x_23 = rt::lean_uint8_dec_eq(x_22, x_17);
+                            rt::check_pending_panic();
+                            match x_23 as u32 {
+                                0 => {
+                                    x_24 = 248u8;
+                                    x_25 = rt::lean_uint8_land(x_12, x_24);
+                                    rt::check_pending_panic();
+                                    x_26 = rt::lean_uint8_dec_eq(x_25, x_21);
+                                    rt::check_pending_panic();
+                                    return x_26;
+                                }
+                                1 => {
+                                    return x_23;
+                                }
+                                _ => rt::lean_internal_panic_unreachable(),
+                            }
+                        }
+                        1 => {
+                            return x_20;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
+                }
+                1 => {
+                    return x_16;
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            }
+        }
+        _ => rt::lean_internal_panic_unreachable(),
+    }
 }
 
 #[allow(
@@ -318,12 +654,12 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
     __frame.own(x_2, 1);
     let mut x_3: Obj = rt::lean_box(0);
     let mut x_4: Obj = rt::lean_box(0);
-    let mut x_6: Obj = rt::lean_box(0);
-    let mut x_7: u8 = 0;
+    let mut x_5: Obj = rt::lean_box(0);
+    let mut x_6: u8 = 0;
+    let mut x_7: Obj = rt::lean_box(0);
+    let mut x_8: Obj = rt::lean_box(0);
     let mut x_9: Obj = rt::lean_box(0);
-    let mut x_10: Obj = rt::lean_box(0);
-    let mut x_11: Obj = rt::lean_box(0);
-    let mut x_12: u8 = 0;
+    let mut x_10: u8 = 0;
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
@@ -335,14 +671,14 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
                 1 => {
                     x_3 = rt::lean_ctor_get(x_1, 0);
                     x_4 = rt::lean_ctor_get(x_1, 1);
-                    x_12 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
-                    match x_12 as u32 {
+                    x_10 = (rt::spec_panics_enabled() || !rt::lean_is_exclusive(x_1)) as u8;
+                    match x_10 as u32 {
                         0 => {
                             {
                                 let t_0 = x_1;
-                                let t_1 = x_12;
-                                x_6 = t_0;
-                                x_7 = t_1;
+                                let t_1 = x_10;
+                                x_5 = t_0;
+                                x_6 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
@@ -356,9 +692,9 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
                             rt::lean_dec(x_1);
                             {
                                 let t_0 = rt::lean_box(0);
-                                let t_1 = x_12;
-                                x_6 = t_0;
-                                x_7 = t_1;
+                                let t_1 = x_10;
+                                x_5 = t_0;
+                                x_6 = t_1;
                             }
                             __blk = 1;
                             continue 'body;
@@ -368,13 +704,13 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
                 }
                 _ => rt::lean_internal_panic_unreachable(),
             },
-            1 => match x_7 as u32 {
+            1 => match x_6 as u32 {
                 0 => {
                     __frame.transfer(x_2);
-                    rt::lean_ctor_set(x_6, 1, x_2);
+                    rt::lean_ctor_set(x_5, 1, x_2);
                     {
-                        let t_0 = x_6;
-                        x_9 = t_0;
+                        let t_0 = x_5;
+                        x_7 = t_0;
                     }
                     __blk = 2;
                     continue 'body;
@@ -382,13 +718,13 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
                 1 => {
                     __frame.transfer(x_3);
                     __frame.transfer(x_2);
-                    x_11 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
-                    rt::lean_ctor_set(x_11, 0, x_3);
-                    rt::lean_ctor_set(x_11, 1, x_2);
-                    __frame.own(x_11, 1);
+                    x_9 = rt::lean_alloc_ctor(1, 2, 0 * core::mem::size_of::<usize>() as u32 + 0);
+                    rt::lean_ctor_set(x_9, 0, x_3);
+                    rt::lean_ctor_set(x_9, 1, x_2);
+                    __frame.own(x_9, 1);
                     {
-                        let t_0 = x_11;
-                        x_9 = t_0;
+                        let t_0 = x_9;
+                        x_7 = t_0;
                     }
                     __blk = 2;
                     continue 'body;
@@ -398,7 +734,7 @@ pub(crate) unsafe fn l_List_reverseAux___redArg(mut x_1: Obj, mut x_2: Obj) -> O
             2 => {
                 {
                     let t_0 = x_4;
-                    let t_1 = x_9;
+                    let t_1 = x_7;
                     x_1 = t_0;
                     x_2 = t_1;
                 }

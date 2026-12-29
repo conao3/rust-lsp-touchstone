@@ -223,6 +223,43 @@ fn supervise(
             }
         }
         if output_finished && status.is_some() {
+            while let Ok((direction, end)) = completions.try_recv() {
+                let source = if direction == Direction::ClientToServer {
+                    EndedBy::Client
+                } else {
+                    EndedBy::Server
+                };
+                let destination = if source == EndedBy::Client {
+                    EndedBy::Server
+                } else {
+                    EndedBy::Client
+                };
+                match end {
+                    ForwardEnd::Eof => {}
+                    ForwardEnd::InvalidFraming(finding) => {
+                        eprintln!(
+                            "lsp-touchstone: the framing from {source:?} cannot be read further: {}: {}",
+                            finding.code, finding.message
+                        );
+                        *ended_by = Some(source);
+                        return Ok(None);
+                    }
+                    ForwardEnd::Read(err) => {
+                        *ended_by = Some(source);
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!("reading {source:?}: {err}"),
+                        ));
+                    }
+                    ForwardEnd::Write(err) => {
+                        *ended_by = Some(destination);
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!("writing to {destination:?}: {err}"),
+                        ));
+                    }
+                }
+            }
             return Ok(status);
         }
         if deadline.is_some_and(|at| Instant::now() >= at) {

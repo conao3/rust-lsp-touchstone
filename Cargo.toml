@@ -17,7 +17,7 @@ axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 getrandom = { version = "0.4", features = ["std"] }
-leanfran = { version = "=0.26.0", default-features = false }
+leanfran = { version = "=0.32.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -28,4 +28,4 @@ url = "2"
 libc = "0.2"
 
 [build-dependencies]
-leanfran-build = "=0.26.0"
+leanfran-build = "=0.32.0"

@@ -1006,9 +1006,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "leanfran"
-version = "0.26.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24df693e264d96c79b7e39120bdef449c1a4bae0d5333d088368531375ed17b6"
+checksum = "93f30cbd34c970c1c8de45a5f363ecd2877ecf85834e33e541c9439eb2575e93"
 dependencies = [
  "leanfran-macros",
  "leanfran-runtime",
@@ -1016,9 +1016,9 @@ dependencies = [
 
 [[package]]
 name = "leanfran-build"
-version = "0.26.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8975d0d89dd3afe27f6b35edf5c219c673d57ffd00ae5feee76ad4a23128440d"
+checksum = "6036ad1f7509f4a00558e3fc582e1076c29740f6f94005bcda454145cf754b4a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1028,9 +1028,9 @@ dependencies = [
 
 [[package]]
 name = "leanfran-macros"
-version = "0.26.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "468dfe893a850e86622fb7cf32661abeb98c2d52258eb7b890ad83efa93f8c33"
+checksum = "f199af7d420f76316a8c29fd8fb6a5afa36ff8035b7a7d42d53ec9b59399efc7"
 dependencies = [
  "leanfran-build",
  "proc-macro2",
@@ -1040,9 +1040,9 @@ dependencies = [
 
 [[package]]
 name = "leanfran-runtime"
-version = "0.26.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71a4639ef886f4d30d9b409073f9f75ef5cceb22c3a0c5816cbf9f8633531b51"
+checksum = "f0d55b85c331862a332c71ce8da42afb12b339c5ac4b81d3e53ed997e348fa9e"
 dependencies = [
  "libc",
  "libm",

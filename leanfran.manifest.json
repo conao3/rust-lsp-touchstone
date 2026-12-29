@@ -3,7 +3,7 @@
   "version": 1,
   "languages": {
     "rust": {
-      "compiler": "8/4.35.0",
+      "compiler": "8/4.37.1",
       "require": [],
       "inputs": "",
       "blocks": [

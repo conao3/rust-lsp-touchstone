@@ -91,11 +91,11 @@ pub(crate) unsafe fn l_proved_run(mut x_1: u8, mut x_2: Obj) -> Obj {
 )]
 pub(crate) unsafe fn l_proved_step(mut x_1: u8, mut x_2: u8) -> Obj {
     let mut __frame = rt::PanicFrame::new();
+    let mut x_3: Obj = rt::lean_box(0);
     let mut x_4: Obj = rt::lean_box(0);
     let mut x_5: Obj = rt::lean_box(0);
     let mut x_6: Obj = rt::lean_box(0);
     let mut x_7: Obj = rt::lean_box(0);
-    let mut x_8: Obj = rt::lean_box(0);
     let mut __blk: u32 = 0;
     'body: loop {
         match __blk {
@@ -107,10 +107,10 @@ pub(crate) unsafe fn l_proved_step(mut x_1: u8, mut x_2: u8) -> Obj {
                         continue 'body;
                     }
                     _ => {
-                        x_5 = rt::lean_box(0);
-                        __frame.own(x_5, 1);
-                        __frame.transfer(x_5);
-                        return x_5;
+                        x_4 = rt::lean_box(0);
+                        __frame.own(x_4, 1);
+                        __frame.transfer(x_4);
+                        return x_4;
                     }
                 },
                 1 => match x_2 as u32 {
@@ -120,30 +120,30 @@ pub(crate) unsafe fn l_proved_step(mut x_1: u8, mut x_2: u8) -> Obj {
                         continue 'body;
                     }
                     2 => {
-                        x_6 = l_proved_step___closed__1();
+                        x_5 = l_proved_step___closed__1();
                         rt::check_pending_panic();
+                        __frame.transfer(x_5);
+                        return x_5;
+                    }
+                    _ => {
+                        x_6 = rt::lean_box(0);
+                        __frame.own(x_6, 1);
                         __frame.transfer(x_6);
                         return x_6;
                     }
-                    _ => {
-                        x_7 = rt::lean_box(0);
-                        __frame.own(x_7, 1);
-                        __frame.transfer(x_7);
-                        return x_7;
-                    }
                 },
                 _ => {
-                    x_8 = rt::lean_box(0);
-                    __frame.own(x_8, 1);
-                    __frame.transfer(x_8);
-                    return x_8;
+                    x_7 = rt::lean_box(0);
+                    __frame.own(x_7, 1);
+                    __frame.transfer(x_7);
+                    return x_7;
                 }
             },
             1 => {
-                x_4 = l_proved_step___closed__0();
+                x_3 = l_proved_step___closed__0();
                 rt::check_pending_panic();
-                __frame.transfer(x_4);
-                return x_4;
+                __frame.transfer(x_3);
+                return x_3;
             }
             _ => rt::lean_internal_panic_unreachable(),
         }
